@@ -1,7 +1,7 @@
 use methods::HELLO_GUEST_ELF;
 use risc0_zkvm::{default_executor, ExecutorEnv};
 
-// Phase 1: execute-only. Proving (Groth16) is set up in phase 5.
+// Execute-only for now; Groth16 proving comes later.
 fn main() {
     let env = ExecutorEnv::builder()
         .write(&2u64).unwrap()
