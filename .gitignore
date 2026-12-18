@@ -1,0 +1,7 @@
+target/
+.env
+*.wasm
+# local-only material, never pushed
+docs/
+*build plan*
+Breachproof*.md

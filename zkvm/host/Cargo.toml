@@ -1,0 +1,10 @@
+[package]
+name = "host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+methods = { path = "../methods" }
+risc0-zkvm = { workspace = true, features = ["client"] }

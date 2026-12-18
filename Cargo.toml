@@ -1,0 +1,27 @@
+[workspace]
+members = ["contracts/hello", "zkvm/host", "zkvm/methods"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+# Pinned versions. risc0 3.0.x/3.1.0 are yanked (forged-receipt advisory
+# GHSA-2hwm-f3w3-mqh4), so 3.2.0 is the minimum safe version. Its control root
+# differs from the Nethermind verifier's stock parameters.json (3.0.0): phase 4
+# must deploy a Groth16 verifier built with 3.2.0 parameters.
+[workspace.dependencies]
+soroban-sdk = "=25.3.2"
+risc0-zkvm = { version = "=3.2.0", default-features = false }
+risc0-build = "=3.0.8"
+
+[profile.release]
+opt-level = "z"
+overflow-checks = true
+debug = 0
+strip = "symbols"
+debug-assertions = false
+panic = "abort"
+codegen-units = 1
+lto = true
