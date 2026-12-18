@@ -1497,6 +1497,9 @@ version = "0.1.0"
 dependencies = [
  "methods",
  "risc0-zkvm",
+ "sha2",
+ "shared",
+ "soroban-env-host",
 ]
 
 [[package]]
@@ -2805,6 +2808,13 @@ checksum = "77fd7028345d415a4034cf8777cd4f8ab1851274233b45f84e3d955502d93874"
 dependencies = [
  "digest 0.10.7",
  "keccak",
+]
+
+[[package]]
+name = "shared"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

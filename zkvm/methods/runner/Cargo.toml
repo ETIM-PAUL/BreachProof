@@ -1,0 +1,17 @@
+[package]
+name = "runner-guest"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+risc0-zkvm = { version = "=3.2.0", default-features = false, features = ["std"] }
+soroban-env-host = { version = "=25.2.2", default-features = false }
+shared = { path = "../../shared" }
+
+# std::time is unavailable in the zkVM; the vendored copy only changes a cfg in
+# src/vm.rs so the diagnostic-only instantiation timer is compiled out.
+[patch.crates-io]
+soroban-env-host = { path = "../../vendor/soroban-env-host" }
