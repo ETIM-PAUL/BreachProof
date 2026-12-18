@@ -1,0 +1,6 @@
+[groth16-verifier]
+contract = "CCJ5EHJ263ORDXIGTSMHJOFFH7YHKE5FDTRZHV3KGUBS7IV7DKID77YJ"
+risc0_version = "3.2.0"
+selector = "2f34b762"
+verify_fee_stroops = 12425
+verify_tx = "fc82179cb7e82133516a98df934bd41dae5d934b92c7ae1df382f973f051d199"
