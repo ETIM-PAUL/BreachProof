@@ -18,7 +18,7 @@ router = "not used; the vault calls the verifier directly"
 # Demo target scope, frozen. Anything not listed is out.
 [demo_target]
 contract = "single vault holding one token"
-functions = ["deposit(user, amount)", "withdraw(user, amount)", "total_deposits()", "balance(user)"]
-bugs = ["withdraw is missing user.require_auth()", "share rounding on deposit lets a user withdraw more than deposited"]
-rule = "solvency: total_deposits >= sum of withdrawals; broken means funds left that were never deposited"
+functions = ["deposit(user, amount)", "withdraw(user, shares, to)", "balance(user)", "total_shares()", "total_assets()"]
+bugs = ["withdraw is missing user.require_auth()", "deposit rounds minted shares up, so a depositor is credited more than they paid once a share is worth more than one token"]
+rule = "solvency: no holder can redeem more than their pro-rata share of the vault, and no one can redeem another holder's shares"
 out_of_scope = ["multiple tokens", "admin functions", "upgrades", "events"]
