@@ -4,3 +4,12 @@ risc0_version = "3.2.0"
 selector = "2f34b762"
 verify_fee_stroops = 12425
 verify_tx = "fc82179cb7e82133516a98df934bd41dae5d934b92c7ae1df382f973f051d199"
+
+# Groth16 receipt of our own hello guest (x86 container under emulation on an
+# Apple Silicon laptop, 8 CPUs / 8 GB). Native x86 should be several times faster.
+[spike-proof]
+image_id = "38c16db7105e15f8a0bd4ceda824ceba04dd80ac837826d0d3764d9ad8679f5c"
+prove_seconds = 421.9
+seal_bytes = 260
+verify_fee_stroops = 12425
+verify_tx = "aa5731eed6bbd252ed714ea84d69d5ee41406c2207ec44320482f28a28aaca69"
