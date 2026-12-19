@@ -1,0 +1,24 @@
+# Gate 1 decision (19 Dec 2026)
+
+[execution]
+choice = "real soroban-env-host in the RISC Zero guest"
+fallback = "WASM interpreter with mocked host: not needed, not built"
+evidence = "guest runs invoke_host_function; result is byte-identical to native (573,313 cycles for the hello contract)"
+caveat = "guest uses a vendored soroban-env-host 25.2.2 with one cfg change (zkvm/vendor); its image ID covers that patch"
+
+[proving]
+risc0 = "3.2.0"
+groth16 = "works; 422 s for the hello guest on emulated x86 (see deployments/testnet.toml)"
+demo_plan = "pre-generate the demo proof and show its timing honestly; keep the target contract tiny"
+
+[verifier]
+choice = "own deployment of the Nethermind Groth16 verifier built with 3.2.0 parameters (stock params are 3.0.0, which is yanked)"
+router = "not used; the vault calls the verifier directly"
+
+# Demo target scope, frozen. Anything not listed is out.
+[demo_target]
+contract = "single vault holding one token"
+functions = ["deposit(user, amount)", "withdraw(user, amount)", "total_deposits()", "balance(user)"]
+bugs = ["withdraw is missing user.require_auth()", "share rounding on deposit lets a user withdraw more than deposited"]
+rule = "solvency: total_deposits >= sum of withdrawals; broken means funds left that were never deposited"
+out_of_scope = ["multiple tokens", "admin functions", "upgrades", "events"]
