@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+#[cfg(feature = "fetch")]
 pub mod fetch;
 
 pub const HASH_DOMAIN: &[u8] = b"breachproof.snapshot.v1";
@@ -27,6 +28,10 @@ pub struct Snapshot {
     #[serde(with = "hex::serde")]
     pub network_id: [u8; 32],
     pub ledger_seq: u32,
+    /// Network protocol version at `ledger_seq`; the host must run the same one.
+    pub protocol_version: u32,
+    /// Ledger close time (unix seconds).
+    pub close_time: u64,
     pub entries: Vec<Entry>,
 }
 
@@ -45,6 +50,8 @@ impl Snapshot {
         put(&mut h, HASH_DOMAIN);
         h.update(self.network_id);
         h.update(self.ledger_seq.to_be_bytes());
+        h.update(self.protocol_version.to_be_bytes());
+        h.update(self.close_time.to_be_bytes());
         h.update((entries.len() as u32).to_be_bytes());
         for e in entries {
             put(&mut h, &e.key);
@@ -82,7 +89,7 @@ mod tests {
     }
 
     fn snap(entries: Vec<Entry>) -> Snapshot {
-        Snapshot { network_id: [1; 32], ledger_seq: 50, entries }
+        Snapshot { network_id: [1; 32], ledger_seq: 50, protocol_version: 30, close_time: 1000, entries }
     }
 
     #[test]

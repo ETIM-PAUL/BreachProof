@@ -47,7 +47,7 @@ enum Cmd {
     },
 }
 
-fn keys(contracts: &[String], data: &[String], trustlines: &[String]) -> Result<Vec<stellar_xdr::curr::LedgerKey>> {
+fn keys(contracts: &[String], data: &[String], trustlines: &[String]) -> Result<Vec<stellar_xdr::LedgerKey>> {
     let mut k = Vec::new();
     for c in contracts {
         k.push(fetch::instance_key(c)?);

@@ -148,6 +148,7 @@ impl Default for BudgetTracker {
                 ContractCostType::Bn254G1ProjectiveToAffine => (),
                 ContractCostType::Bn254G1Add => (),
                 ContractCostType::Bn254G1Mul => (),
+                ContractCostType::Bn254G1Msm => init_input(), // input is number of (G1,Fr) pairs
                 ContractCostType::Bn254Pairing => init_input(),
                 ContractCostType::Bn254FrFromU256 => (),
                 ContractCostType::Bn254FrToU256 => (),
@@ -155,6 +156,17 @@ impl Default for BudgetTracker {
                 ContractCostType::Bn254FrMul => (),
                 ContractCostType::Bn254FrPow => init_input(), // input is number of bits in the u64 exponent excluding leading zeros
                 ContractCostType::Bn254FrInv => (),
+                ContractCostType::MlDsa44DecodeVerifyingKey => (),
+                ContractCostType::MlDsa65DecodeVerifyingKey => (),
+                ContractCostType::MlDsa87DecodeVerifyingKey => (),
+                ContractCostType::MlDsa44DecodeSignature => (),
+                ContractCostType::MlDsa65DecodeSignature => (),
+                ContractCostType::MlDsa87DecodeSignature => (),
+                // input is the combined message and context byte length, which
+                // is what the SHAKE-256 computation of `mu` absorbs
+                ContractCostType::VerifyMlDsa44Sig => init_input(),
+                ContractCostType::VerifyMlDsa65Sig => init_input(),
+                ContractCostType::VerifyMlDsa87Sig => init_input(),
             }
         }
         mt
@@ -181,7 +193,7 @@ impl BudgetTracker {
                 ScErrorCode::InternalError,
             ))
         })?;
-        *t += duration;
+        *t = t.saturating_add(duration);
         Ok(())
     }
 
@@ -358,82 +370,81 @@ impl Default for BudgetImpl {
                     cpu.lin_term = ScaledU64::from_unscaled_u64(1).safe_div(8);
                 }
                 ContractCostType::DispatchHostFunction => {
-                    cpu.const_term = 310;
+                    cpu.const_term = 295;
                     cpu.lin_term = ScaledU64(0);
                 }
                 ContractCostType::VisitObject => {
-                    cpu.const_term = 61;
+                    cpu.const_term = 60;
                     cpu.lin_term = ScaledU64(0);
                 }
                 ContractCostType::ValSer => {
-                    cpu.const_term = 230;
-                    cpu.lin_term = ScaledU64(29);
+                    cpu.const_term = 221;
+                    cpu.lin_term = ScaledU64(26);
                 }
                 ContractCostType::ValDeser => {
-                    cpu.const_term = 59052;
-                    cpu.lin_term = ScaledU64(4001);
+                    cpu.const_term = 331;
+                    cpu.lin_term = ScaledU64(4369);
                 }
                 ContractCostType::ComputeSha256Hash => {
-                    cpu.const_term = 3738;
-                    cpu.lin_term = ScaledU64(7012);
+                    cpu.const_term = 3636;
+                    cpu.lin_term = ScaledU64(7013);
                 }
                 ContractCostType::ComputeEd25519PubKey => {
-                    cpu.const_term = 40253;
+                    cpu.const_term = 44420;
                     cpu.lin_term = ScaledU64(0);
                 }
                 ContractCostType::VerifyEd25519Sig => {
-                    cpu.const_term = 377524;
-                    cpu.lin_term = ScaledU64(4068);
+                    cpu.const_term = 706689;
+                    cpu.lin_term = ScaledU64(4229);
                 }
                 ContractCostType::VmInstantiation => {
-                    cpu.const_term = 451626;
-                    cpu.lin_term = ScaledU64(45405);
+                    cpu.const_term = 417482;
+                    cpu.lin_term = ScaledU64(45712);
                 }
                 ContractCostType::VmCachedInstantiation => {
                     cpu.const_term = 41142;
                     cpu.lin_term = ScaledU64(634);
                 }
                 ContractCostType::InvokeVmFunction => {
-                    cpu.const_term = 1948;
+                    cpu.const_term = 1945;
                     cpu.lin_term = ScaledU64(0);
                 }
                 ContractCostType::ComputeKeccak256Hash => {
-                    cpu.const_term = 3766;
-                    cpu.lin_term = ScaledU64(5969);
+                    cpu.const_term = 6481;
+                    cpu.lin_term = ScaledU64(5943);
                 }
                 ContractCostType::DecodeEcdsaCurve256Sig => {
-                    cpu.const_term = 710;
+                    cpu.const_term = 711;
                     cpu.lin_term = ScaledU64(0);
                 }
                 ContractCostType::RecoverEcdsaSecp256k1Key => {
-                    cpu.const_term = 2315295;
+                    cpu.const_term = 2314804;
                     cpu.lin_term = ScaledU64(0);
                 }
                 ContractCostType::Int256AddSub => {
-                    cpu.const_term = 4404;
+                    cpu.const_term = 4176;
                     cpu.lin_term = ScaledU64(0);
                 }
                 ContractCostType::Int256Mul => {
-                    cpu.const_term = 4947;
+                    cpu.const_term = 5771;
                     cpu.lin_term = ScaledU64(0);
                 }
                 ContractCostType::Int256Div => {
-                    cpu.const_term = 4911;
+                    cpu.const_term = 4680;
                     cpu.lin_term = ScaledU64(0);
                 }
                 ContractCostType::Int256Pow => {
-                    cpu.const_term = 4286;
+                    cpu.const_term = 10293;
                     cpu.lin_term = ScaledU64(0);
                 }
                 ContractCostType::Int256Shift => {
-                    cpu.const_term = 913;
+                    cpu.const_term = 2100;
                     cpu.lin_term = ScaledU64(0);
                 }
                 ContractCostType::ChaCha20DrawBytes => {
-                    cpu.const_term = 1058;
-                    cpu.lin_term = ScaledU64(501);
+                    cpu.const_term = 1059;
+                    cpu.lin_term = ScaledU64(502);
                 }
-
                 ContractCostType::ParseWasmInstructions => {
                     cpu.const_term = 73077;
                     cpu.lin_term = ScaledU64(25410);
@@ -559,40 +570,40 @@ impl Default for BudgetImpl {
                     cpu.lin_term = ScaledU64(0);
                 }
                 ContractCostType::Bls12381G1Mul => {
-                    cpu.const_term = 2458985;
+                    cpu.const_term = 3110211;
                     cpu.lin_term = ScaledU64(0);
                 }
                 ContractCostType::Bls12381G1Msm => {
-                    cpu.const_term = 2426722;
-                    cpu.lin_term = ScaledU64(96397671);
+                    cpu.const_term = 2347584;
+                    cpu.lin_term = ScaledU64(94135478);
                 }
                 ContractCostType::Bls12381MapFpToG1 => {
-                    cpu.const_term = 1541554;
+                    cpu.const_term = 1020885;
                     cpu.lin_term = ScaledU64(0);
                 }
                 ContractCostType::Bls12381HashToG1 => {
-                    cpu.const_term = 3211191;
-                    cpu.lin_term = ScaledU64(6713);
+                    cpu.const_term = 2638451;
+                    cpu.lin_term = ScaledU64(6803);
                 }
                 ContractCostType::Bls12381G2Add => {
                     cpu.const_term = 25207;
                     cpu.lin_term = ScaledU64(0);
                 }
                 ContractCostType::Bls12381G2Mul => {
-                    cpu.const_term = 7873219;
+                    cpu.const_term = 9836091;
                     cpu.lin_term = ScaledU64(0);
                 }
                 ContractCostType::Bls12381G2Msm => {
-                    cpu.const_term = 8035968;
-                    cpu.lin_term = ScaledU64(309667335);
+                    cpu.const_term = 7663880;
+                    cpu.lin_term = ScaledU64(298580871);
                 }
                 ContractCostType::Bls12381MapFp2ToG2 => {
-                    cpu.const_term = 2420202;
+                    cpu.const_term = 1856539;
                     cpu.lin_term = ScaledU64(0);
                 }
                 ContractCostType::Bls12381HashToG2 => {
-                    cpu.const_term = 7050564;
-                    cpu.lin_term = ScaledU64(6797);
+                    cpu.const_term = 6315452;
+                    cpu.lin_term = ScaledU64(7232);
                 }
                 ContractCostType::Bls12381Pairing => {
                     cpu.const_term = 10558948;
@@ -639,11 +650,11 @@ impl Default for BudgetImpl {
                     cpu.lin_term = ScaledU64(0);
                 }
                 ContractCostType::Bn254G2CheckPointInSubgroup => {
-                    cpu.const_term = 2937755;
+                    cpu.const_term = 1706052;
                     cpu.lin_term = ScaledU64(0);
                 }
                 ContractCostType::Bn254G1ProjectiveToAffine => {
-                    cpu.const_term = 61;
+                    cpu.const_term = 34237;
                     cpu.lin_term = ScaledU64(0);
                 }
                 ContractCostType::Bn254G1Add => {
@@ -651,7 +662,7 @@ impl Default for BudgetImpl {
                     cpu.lin_term = ScaledU64(0);
                 }
                 ContractCostType::Bn254G1Mul => {
-                    cpu.const_term = 1150435;
+                    cpu.const_term = 1467330;
                     cpu.lin_term = ScaledU64(0);
                 }
                 ContractCostType::Bn254Pairing => {
@@ -681,6 +692,46 @@ impl Default for BudgetImpl {
                 ContractCostType::Bn254FrInv => {
                     cpu.const_term = 33151;
                     cpu.lin_term = ScaledU64(0);
+                }
+                ContractCostType::Bn254G1Msm => {
+                    cpu.const_term = 1185193;
+                    cpu.lin_term = ScaledU64(41568084);
+                }
+                ContractCostType::MlDsa44DecodeVerifyingKey => {
+                    cpu.const_term = 849110;
+                    cpu.lin_term = ScaledU64(0);
+                }
+                ContractCostType::MlDsa65DecodeVerifyingKey => {
+                    cpu.const_term = 1505271;
+                    cpu.lin_term = ScaledU64(0);
+                }
+                ContractCostType::MlDsa87DecodeVerifyingKey => {
+                    cpu.const_term = 2625760;
+                    cpu.lin_term = ScaledU64(0);
+                }
+                ContractCostType::MlDsa44DecodeSignature => {
+                    cpu.const_term = 37888;
+                    cpu.lin_term = ScaledU64(0);
+                }
+                ContractCostType::MlDsa65DecodeSignature => {
+                    cpu.const_term = 47691;
+                    cpu.lin_term = ScaledU64(0);
+                }
+                ContractCostType::MlDsa87DecodeSignature => {
+                    cpu.const_term = 66346;
+                    cpu.lin_term = ScaledU64(0);
+                }
+                ContractCostType::VerifyMlDsa44Sig => {
+                    cpu.const_term = 685165;
+                    cpu.lin_term = ScaledU64(6103);
+                }
+                ContractCostType::VerifyMlDsa65Sig => {
+                    cpu.const_term = 983619;
+                    cpu.lin_term = ScaledU64(6103);
+                }
+                ContractCostType::VerifyMlDsa87Sig => {
+                    cpu.const_term = 1437210;
+                    cpu.lin_term = ScaledU64(6102);
                 }
             }
 
@@ -738,8 +789,8 @@ impl Default for BudgetImpl {
                     mem.lin_term = ScaledU64(0);
                 }
                 ContractCostType::VmInstantiation => {
-                    mem.const_term = 130065;
-                    mem.lin_term = ScaledU64(5064);
+                    mem.const_term = 132773;
+                    mem.lin_term = ScaledU64(4903);
                 }
                 ContractCostType::VmCachedInstantiation => {
                     mem.const_term = 69472;
@@ -785,7 +836,6 @@ impl Default for BudgetImpl {
                     mem.const_term = 0;
                     mem.lin_term = ScaledU64(0);
                 }
-
                 ContractCostType::ParseWasmInstructions => {
                     mem.const_term = 17564;
                     mem.lin_term = ScaledU64(6457);
@@ -916,14 +966,14 @@ impl Default for BudgetImpl {
                 }
                 ContractCostType::Bls12381G1Msm => {
                     mem.const_term = 109494;
-                    mem.lin_term = ScaledU64(354667);
+                    mem.lin_term = ScaledU64(266603);
                 }
                 ContractCostType::Bls12381MapFpToG1 => {
-                    mem.const_term = 5552;
+                    mem.const_term = 2776;
                     mem.lin_term = ScaledU64(0);
                 }
                 ContractCostType::Bls12381HashToG1 => {
-                    mem.const_term = 9424;
+                    mem.const_term = 5896;
                     mem.lin_term = ScaledU64(0);
                 }
                 ContractCostType::Bls12381G2Add => {
@@ -936,14 +986,14 @@ impl Default for BudgetImpl {
                 }
                 ContractCostType::Bls12381G2Msm => {
                     mem.const_term = 219654;
-                    mem.lin_term = ScaledU64(354667);
+                    mem.lin_term = ScaledU64(266603);
                 }
                 ContractCostType::Bls12381MapFp2ToG2 => {
-                    mem.const_term = 3344;
+                    mem.const_term = 1672;
                     mem.lin_term = ScaledU64(0);
                 }
                 ContractCostType::Bls12381HashToG2 => {
-                    mem.const_term = 6816;
+                    mem.const_term = 3960;
                     mem.lin_term = ScaledU64(0);
                 }
                 ContractCostType::Bls12381Pairing => {
@@ -1034,6 +1084,46 @@ impl Default for BudgetImpl {
                     mem.const_term = 0;
                     mem.lin_term = ScaledU64(0);
                 }
+                ContractCostType::Bn254G1Msm => {
+                    mem.const_term = 73061;
+                    mem.lin_term = ScaledU64(229779);
+                }
+                ContractCostType::MlDsa44DecodeVerifyingKey => {
+                    mem.const_term = 24656;
+                    mem.lin_term = ScaledU64(0);
+                }
+                ContractCostType::MlDsa65DecodeVerifyingKey => {
+                    mem.const_term = 43088;
+                    mem.lin_term = ScaledU64(0);
+                }
+                ContractCostType::MlDsa87DecodeVerifyingKey => {
+                    mem.const_term = 73808;
+                    mem.lin_term = ScaledU64(0);
+                }
+                ContractCostType::MlDsa44DecodeSignature => {
+                    mem.const_term = 4104;
+                    mem.lin_term = ScaledU64(0);
+                }
+                ContractCostType::MlDsa65DecodeSignature => {
+                    mem.const_term = 5128;
+                    mem.lin_term = ScaledU64(0);
+                }
+                ContractCostType::MlDsa87DecodeSignature => {
+                    mem.const_term = 7176;
+                    mem.lin_term = ScaledU64(0);
+                }
+                ContractCostType::VerifyMlDsa44Sig => {
+                    mem.const_term = 0;
+                    mem.lin_term = ScaledU64(0);
+                }
+                ContractCostType::VerifyMlDsa65Sig => {
+                    mem.const_term = 0;
+                    mem.lin_term = ScaledU64(0);
+                }
+                ContractCostType::VerifyMlDsa87Sig => {
+                    mem.const_term = 0;
+                    mem.lin_term = ScaledU64(0);
+                }
             }
         }
 
@@ -1050,12 +1140,12 @@ impl Debug for BudgetImpl {
         writeln!(
             f,
             "Cpu limit: {}; used: {}",
-            self.cpu_insns.limit, self.cpu_insns.total_count
+            self.cpu_insns.limit, self.cpu_insns.net_count
         )?;
         writeln!(
             f,
             "Mem limit: {}; used: {}",
-            self.mem_bytes.limit, self.mem_bytes.total_count
+            self.mem_bytes.limit, self.mem_bytes.net_count
         )?;
         writeln!(f, "{:=<175}", "")?;
         writeln!(
@@ -1100,12 +1190,12 @@ impl Debug for BudgetImpl {
         writeln!(
             f,
             "Shadow cpu limit: {}; used: {}",
-            self.cpu_insns.shadow_limit, self.cpu_insns.shadow_total_count
+            self.cpu_insns.shadow_limit, self.cpu_insns.shadow_net_count
         )?;
         writeln!(
             f,
             "Shadow mem limit: {}; used: {}",
-            self.mem_bytes.shadow_limit, self.mem_bytes.shadow_total_count
+            self.mem_bytes.shadow_limit, self.mem_bytes.shadow_net_count
         )?;
         writeln!(f, "{:=<175}", "")?;
         Ok(())
@@ -1118,12 +1208,12 @@ impl Display for BudgetImpl {
         writeln!(
             f,
             "Cpu limit: {}; used: {}",
-            self.cpu_insns.limit, self.cpu_insns.total_count
+            self.cpu_insns.limit, self.cpu_insns.net_count
         )?;
         writeln!(
             f,
             "Mem limit: {}; used: {}",
-            self.mem_bytes.limit, self.mem_bytes.total_count
+            self.mem_bytes.limit, self.mem_bytes.net_count
         )?;
         writeln!(f, "{:=<65}", "")?;
         writeln!(
@@ -1401,11 +1491,23 @@ impl Budget {
     }
 
     pub fn get_cpu_insns_consumed(&self) -> Result<u64, HostError> {
-        Ok(self.0.try_borrow_or_err()?.cpu_insns.get_total_count())
+        // Cpu is never refunded, so its net count equals its peak.
+        Ok(self.0.try_borrow_or_err()?.cpu_insns.get_net_count())
     }
 
     pub fn get_mem_bytes_consumed(&self) -> Result<u64, HostError> {
-        Ok(self.0.try_borrow_or_err()?.mem_bytes.get_total_count())
+        // The provisioning-relevant quantity is the *peak*: transient VM linear
+        // memory is refunded when freed, so the net would under-report the
+        // amount a caller must provision for the invocation.
+        Ok(self.0.try_borrow_or_err()?.mem_bytes.get_peak_count())
+    }
+
+    /// The running *net* `mem_bytes` (currently-live usage, lowered by refunds).
+    /// Internal-only: the execution trace records it alongside the peak, but
+    /// callers outside the crate must use [`Self::get_mem_bytes_consumed`] (the
+    /// peak) for provisioning.
+    pub(crate) fn get_mem_bytes_net(&self) -> Result<u64, HostError> {
+        Ok(self.0.try_borrow_or_err()?.mem_bytes.get_net_count())
     }
 
     pub fn get_cpu_insns_remaining(&self) -> Result<u64, HostError> {
@@ -1414,6 +1516,13 @@ impl Budget {
 
     pub fn get_mem_bytes_remaining(&self) -> Result<u64, HostError> {
         Ok(self.0.try_borrow_or_err()?.mem_bytes.get_remaining())
+    }
+
+    /// Credits `amount` back to the memory budget, used to refund a torn-down
+    /// VM's transient linear memory when its frame pops.
+    pub(crate) fn refund_mem_bytes(&self, amount: u64) -> Result<(), HostError> {
+        self.0.try_borrow_mut_or_err()?.mem_bytes.refund(amount);
+        Ok(())
     }
 
     pub(crate) fn get_wasmi_fuel_remaining(&self) -> Result<u64, HostError> {

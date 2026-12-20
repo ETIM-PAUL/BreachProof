@@ -23,17 +23,19 @@ use std::{cell::RefCell, mem, rc::Rc};
 use crate::{
     budget::{AsBudget, DepthLimiter},
     builtin_contracts::base_types::Address,
-    host_object::MuxedScAddress,
+    host_object::{ExecutableTag, MuxedScAddress},
     storage::AccessType,
     xdr::{
-        AccountEntry, AccountId, Asset, BytesM, ContractCodeCostInputs, ContractCodeEntry,
-        ContractCodeEntryExt, ContractCodeEntryV1, ContractCostType, ContractExecutable,
-        ContractId, ContractIdPreimage, CreateContractArgs, CreateContractArgsV2, Duration, Hash,
+        AccountEntry, AccountEntryExt, AccountEntryExtensionV1Ext, AccountId, Asset, BytesM,
+        ContractCodeCostInputs, ContractCodeEntry, ContractCodeEntryExt, ContractCodeEntryV1,
+        ContractCostType, ContractEvent, ContractEventBody, ContractExecutable, ContractId,
+        ContractIdPreimage, CreateContractArgs, CreateContractArgsV2, Duration, Hash,
         InvokeContractArgs, LedgerEntry, LedgerEntryData, LedgerEntryExt, LedgerKey,
         LedgerKeyAccount, LedgerKeyContractCode, LedgerKeyTrustLine, PublicKey, ScAddress, ScBytes,
         ScContractInstance, ScErrorCode, ScErrorType, ScMap, ScMapEntry, ScNonceKey, ScString,
         ScSymbol, ScVal, ScVec, Signer, SorobanAuthorizationEntry, SorobanAuthorizedFunction,
-        SorobanAuthorizedInvocation, StringM, TimePoint, TrustLineAsset, TrustLineEntry, Uint256,
+        SorobanAuthorizedInvocation, SorobanCredentials, SorobanDelegateSignature,
+        SponsorshipDescriptor, StringM, TimePoint, TrustLineAsset, TrustLineEntry, Uint256,
     },
     AddressObject, Bool, BytesObject, DurationObject, DurationSmall, DurationVal, Error, HostError,
     I128Object, I128Small, I128Val, I256Object, I256Small, I256Val, I32Val, I64Object, I64Small,
@@ -263,6 +265,7 @@ impl MeteredClone for u64 {}
 impl MeteredClone for i64 {}
 impl MeteredClone for u128 {}
 impl MeteredClone for i128 {}
+impl MeteredClone for usize {}
 // endregion: primitive types
 
 // region: Val-wrapping types
@@ -324,8 +327,23 @@ impl MeteredClone for ContractId {}
 impl MeteredClone for Uint256 {}
 impl MeteredClone for ContractCodeCostInputs {}
 impl MeteredClone for ContractCodeEntryV1 {}
-impl MeteredClone for ContractExecutable {}
+impl MeteredClone for ContractExecutable {
+    const IS_SHALLOW: bool = false;
+
+    fn charge_for_substructure(&self, budget: impl AsBudget) -> Result<(), HostError> {
+        match self {
+            // The Wasm hash and StellarAsset variants carry no heap
+            // substructure. For an external reference, the owner `ScAddress` is
+            // shallow, but the tag `ScString` owns heap data.
+            ContractExecutable::Wasm(_) | ContractExecutable::StellarAsset => Ok(()),
+            ContractExecutable::ExternalRef(external_ref) => {
+                StringM::charge_for_substructure(&external_ref.tag, budget)
+            }
+        }
+    }
+}
 impl MeteredClone for AccountId {}
+impl MeteredClone for SponsorshipDescriptor {}
 impl MeteredClone for ScAddress {}
 impl MeteredClone for MuxedScAddress {}
 impl MeteredClone for ScNonceKey {}
@@ -451,6 +469,7 @@ impl MeteredClone for ScVal {
                 ScVal::Bytes(b) => BytesM::charge_for_substructure(b, budget),
                 ScVal::String(s) => StringM::charge_for_substructure(s, budget),
                 ScVal::Symbol(s) => StringM::charge_for_substructure(s, budget),
+                ScVal::ExecutableTag(s) => StringM::charge_for_substructure(s, budget),
                 ScVal::ContractInstance(i) => {
                     ScContractInstance::charge_for_substructure(i, budget)
                 }
@@ -541,6 +560,14 @@ impl MeteredClone for ScString {
     }
 }
 
+impl MeteredClone for ExecutableTag {
+    const IS_SHALLOW: bool = false;
+
+    fn charge_for_substructure(&self, budget: impl AsBudget) -> Result<(), HostError> {
+        self.0.charge_for_substructure(budget)
+    }
+}
+
 impl MeteredClone for ScSymbol {
     const IS_SHALLOW: bool = false;
 
@@ -553,6 +580,7 @@ impl MeteredClone for ScContractInstance {
     const IS_SHALLOW: bool = false;
 
     fn charge_for_substructure(&self, budget: impl AsBudget) -> Result<(), HostError> {
+        self.executable.charge_for_substructure(budget.clone())?;
         self.storage.charge_for_substructure(budget)
     }
 }
@@ -622,7 +650,16 @@ impl MeteredClone for AccountEntry {
 
     fn charge_for_substructure(&self, budget: impl AsBudget) -> Result<(), HostError> {
         self.home_domain.charge_for_substructure(budget.clone())?;
-        self.signers.charge_for_substructure(budget)
+        self.signers.charge_for_substructure(budget.clone())?;
+        match &self.ext {
+            AccountEntryExt::V0 => Ok(()),
+            AccountEntryExt::V1(v1) => match &v1.ext {
+                AccountEntryExtensionV1Ext::V0 => Ok(()),
+                AccountEntryExtensionV1Ext::V2(v2) => {
+                    v2.signer_sponsoring_i_ds.charge_for_substructure(budget)
+                }
+            },
+        }
     }
 }
 
@@ -639,7 +676,47 @@ impl MeteredClone for SorobanAuthorizationEntry {
     const IS_SHALLOW: bool = false;
 
     fn charge_for_substructure(&self, budget: impl AsBudget) -> Result<(), HostError> {
+        match &self.credentials {
+            SorobanCredentials::SourceAccount => (),
+            SorobanCredentials::Address(c) | SorobanCredentials::AddressV2(c) => {
+                c.signature.charge_for_substructure(budget.clone())?
+            }
+            SorobanCredentials::AddressWithDelegates(c) => {
+                c.address_credentials
+                    .signature
+                    .charge_for_substructure(budget.clone())?;
+                c.delegates.charge_for_substructure(budget.clone())?;
+            }
+        }
         self.root_invocation.charge_for_substructure(budget)
+    }
+}
+
+impl MeteredClone for SorobanDelegateSignature {
+    const IS_SHALLOW: bool = false;
+
+    fn charge_for_substructure(&self, budget: impl AsBudget) -> Result<(), HostError> {
+        // Delegate signatures are recursive, so this is a depth limit
+        // checkpoint, similarly to `ScVal`.
+        let mut budget_clone = budget.as_budget().clone();
+        budget_clone.with_limited_depth(|_| {
+            // `address` is shallow.
+            self.signature.charge_for_substructure(budget.clone())?;
+            self.nested_delegates.charge_for_substructure(budget)
+        })
+    }
+}
+
+impl MeteredClone for ContractEvent {
+    const IS_SHALLOW: bool = false;
+
+    fn charge_for_substructure(&self, budget: impl AsBudget) -> Result<(), HostError> {
+        match &self.body {
+            ContractEventBody::V0(v0) => {
+                v0.topics.charge_for_substructure(budget.clone())?;
+                v0.data.charge_for_substructure(budget)
+            }
+        }
     }
 }
 

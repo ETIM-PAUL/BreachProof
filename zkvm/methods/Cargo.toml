@@ -9,4 +9,4 @@ publish = false
 risc0-build = { workspace = true }
 
 [package.metadata.risc0]
-methods = ["guest", "runner"]
+methods = ["guest", "exploit"]

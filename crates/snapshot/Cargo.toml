@@ -10,8 +10,18 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 hex = { version = "0.4", features = ["serde"] }
-stellar-xdr = { version = "25", features = ["curr", "std", "base64", "serde"] }
-stellar-strkey = "0.0.13"
-ureq = { version = "2", features = ["json"] }
-clap = { version = "4", features = ["derive"] }
-anyhow = "1"
+stellar-xdr = { version = "=30.0.0", features = ["std", "base64"], optional = true }
+stellar-strkey = { version = "0.0.13", optional = true }
+ureq = { version = "2", features = ["json"], optional = true }
+clap = { version = "4", features = ["derive"], optional = true }
+anyhow = { version = "1", optional = true }
+
+[features]
+default = ["fetch"]
+# Network access and CLI. The zkVM guest uses the crate without it.
+fetch = ["dep:stellar-xdr", "dep:stellar-strkey", "dep:ureq", "dep:clap", "dep:anyhow"]
+
+[[bin]]
+name = "snapshot"
+path = "src/bin/snapshot.rs"
+required-features = ["fetch"]

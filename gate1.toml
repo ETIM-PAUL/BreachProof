@@ -3,8 +3,8 @@
 [execution]
 choice = "real soroban-env-host in the RISC Zero guest"
 fallback = "WASM interpreter with mocked host: not needed, not built"
-evidence = "guest runs invoke_host_function; result is byte-identical to native (573,313 cycles for the hello contract)"
-caveat = "guest uses a vendored soroban-env-host 25.2.2 with one cfg change (zkvm/vendor); its image ID covers that patch"
+evidence = "guest replays calls with the real host in recording mode; output is identical to a native run (about 8M cycles for the missing-auth exploit)"
+caveat = "guest uses a vendored soroban-env-host 30.0.1 (protocol 30, as testnet runs) with one cfg change (zkvm/vendor); its image ID covers that patch"
 
 [proving]
 risc0 = "3.2.0"

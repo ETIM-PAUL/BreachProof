@@ -1,39 +1,38 @@
 use crate::builtin_contracts::testutils::AccountContractSigner;
 use crate::crypto::sha256_hash_from_bytes_raw;
-use crate::e2e_testutils::{
-    account_entry, bytes_sc_val, contract_code_entry_with_refined_contract_cost_inputs,
-    upload_wasm_host_fn,
-};
-use crate::testutils::simple_account_sign_fn;
-use crate::vm::VersionedContractCodeCostInputs;
 use crate::{
     budget::{AsBudget, Budget},
     builtin_contracts::testutils::TestSigner,
     e2e_invoke::{
         entry_size_for_rent, invoke_host_function, invoke_host_function_in_recording_mode,
-        ledger_entry_to_ledger_key, LedgerEntryChange, LedgerEntryLiveUntilChange,
-        RecordingInvocationAuthMode,
+        LedgerEntryChange, LedgerEntryLiveUntilChange, RecordingInvocationAuthMode,
+        TtlLedgerEntryMeta,
     },
     e2e_testutils::{
-        auth_contract_invocation, create_contract_auth, default_ledger_info, get_account_id,
-        get_contract_id_preimage, get_wasm_hash, get_wasm_key, ledger_entry, wasm_entry,
+        account_entry, auth_contract_invocation, bytes_sc_val,
+        contract_code_entry_with_refined_contract_cost_inputs, create_contract_auth,
+        default_ledger_info, get_account_id, get_contract_id_hash, get_contract_id_preimage,
+        get_wasm_hash, get_wasm_key, ledger_entry, upload_wasm_host_fn, wasm_entry,
         AuthContractInvocationNode, CreateContractData,
     },
-    testutils::MockSnapshotSource,
+    testutils::{ledger_entry_to_ledger_key_unmetered, simple_account_sign_fn, MockSnapshotSource},
     xdr::{
-        AccountId, ContractDataDurability, ContractDataEntry, ContractEvent, ContractExecutable,
-        ContractId, ContractIdPreimage, ContractIdPreimageFromAddress, CreateContractArgs,
-        DiagnosticEvent, ExtensionPoint, Hash, HashIdPreimage, HashIdPreimageSorobanAuthorization,
-        HostFunction, InvokeContractArgs, LedgerEntry, LedgerEntryData, LedgerEntryType,
-        LedgerFootprint, LedgerKey, LedgerKeyContractCode, LedgerKeyContractData, Limits, ReadXdr,
-        ScAddress, ScContractInstance, ScErrorCode, ScErrorType, ScMap, ScNonceKey, ScVal, ScVec,
-        SorobanAuthorizationEntry, SorobanCredentials, SorobanResources, TtlEntry, Uint256,
-        WriteXdr,
+        AccountId, ContractCostType, ContractDataDurability, ContractDataEntry, ContractEvent,
+        ContractExecutable, ContractExecutableExternalRef, ContractId, ContractIdPreimage,
+        ContractIdPreimageFromAddress, CreateContractArgs, CreateContractArgsV2, DiagnosticEvent,
+        ExtensionPoint, Hash, HashIdPreimage, HashIdPreimageSorobanAuthorization,
+        HashIdPreimageSorobanAuthorizationWithAddress, HostFunction, InvokeContractArgs,
+        LedgerEntry, LedgerEntryData, LedgerEntryType, LedgerFootprint, LedgerKey,
+        LedgerKeyContractData, Limits, ReadXdr, ScAddress, ScContractInstance, ScErrorCode,
+        ScErrorType, ScMap, ScNonceKey, ScString, ScVal, ScVec, SorobanAddressCredentials,
+        SorobanAuthorizationEntry, SorobanAuthorizedFunction, SorobanAuthorizedInvocation,
+        SorobanCredentials, SorobanResources, Uint256, WriteXdr,
     },
     Host, HostError, LedgerInfo,
 };
 use crate::{ErrorHandler, ModuleCache};
 use ed25519_dalek::SigningKey;
+use expect_test::expect;
 use pretty_assertions::assert_eq;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -44,7 +43,7 @@ use soroban_test_wasms::{
     NO_ARGUMENT_CONSTRUCTOR_TEST_CONTRACT_P22, SIMPLE_ACCOUNT_CONTRACT, SUM_I32,
     UPDATEABLE_CONTRACT,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 // It's tricky to get exactly the same instruction consumption
@@ -86,13 +85,6 @@ fn compute_key_hash(key: &LedgerKey) -> Vec<u8> {
     hash.to_vec()
 }
 
-fn ttl_entry(key: &LedgerKey, ttl: u32) -> TtlEntry {
-    TtlEntry {
-        key_hash: compute_key_hash(key).try_into().unwrap(),
-        live_until_ledger_seq: ttl,
-    }
-}
-
 fn symbol_sc_val(s: &str) -> ScVal {
     ScVal::Symbol(s.try_into().unwrap())
 }
@@ -105,6 +97,18 @@ fn u32_sc_val(v: u32) -> ScVal {
     ScVal::U32(v)
 }
 
+fn sign_auth_payload(
+    dummy_host: &Host,
+    signers: &[TestSigner],
+    address: &ScAddress,
+    payload_preimage: HashIdPreimage,
+) -> ScVal {
+    let signature_payload: [u8; 32] =
+        Sha256::digest(&payload_preimage.to_xdr(Limits::none()).unwrap()).into();
+    let signer = signers.iter().find(|s| s.sc_address() == *address).unwrap();
+    signer.sign(dummy_host, &signature_payload)
+}
+
 fn sign_auth_entry(
     dummy_host: &Host,
     ledger_info: &LedgerInfo,
@@ -112,31 +116,80 @@ fn sign_auth_entry(
     auth_entry: SorobanAuthorizationEntry,
 ) -> SorobanAuthorizationEntry {
     let mut out = auth_entry;
+    let signature_expiration_ledger = ledger_info.sequence_number + ledger_info.max_entry_ttl - 1;
+    let network_id = ledger_info.network_id.try_into().unwrap();
+    let root_invocation = out.root_invocation.clone();
 
     match &mut out.credentials {
         SorobanCredentials::SourceAccount => {}
         SorobanCredentials::Address(creds) => {
-            let signature_payload_preimage =
+            creds.signature = sign_auth_payload(
+                dummy_host,
+                signers,
+                &creds.address,
                 HashIdPreimage::SorobanAuthorization(HashIdPreimageSorobanAuthorization {
-                    network_id: ledger_info.network_id.try_into().unwrap(),
-                    invocation: out.root_invocation.clone(),
+                    network_id,
+                    invocation: root_invocation.clone(),
                     nonce: creds.nonce,
-                    signature_expiration_ledger: ledger_info.sequence_number
-                        + ledger_info.max_entry_ttl
-                        - 1,
-                });
-            let signature_payload: [u8; 32] =
-                Sha256::digest(&signature_payload_preimage.to_xdr(Limits::none()).unwrap()).into();
-            let signer = signers
-                .iter()
-                .find(|s| s.sc_address() == creds.address)
-                .unwrap();
-            creds.signature = signer.sign(&dummy_host, &signature_payload);
-            creds.signature_expiration_ledger =
-                ledger_info.sequence_number + ledger_info.max_entry_ttl - 1;
+                    signature_expiration_ledger,
+                }),
+            );
+            creds.signature_expiration_ledger = signature_expiration_ledger;
+        }
+        SorobanCredentials::AddressV2(creds) => {
+            creds.signature = sign_auth_payload(
+                dummy_host,
+                signers,
+                &creds.address,
+                HashIdPreimage::SorobanAuthorizationWithAddress(
+                    HashIdPreimageSorobanAuthorizationWithAddress {
+                        address: creds.address.clone(),
+                        network_id,
+                        invocation: root_invocation.clone(),
+                        nonce: creds.nonce,
+                        signature_expiration_ledger,
+                    },
+                ),
+            );
+            creds.signature_expiration_ledger = signature_expiration_ledger;
+        }
+        SorobanCredentials::AddressWithDelegates(creds) => {
+            creds.address_credentials.signature = sign_auth_payload(
+                dummy_host,
+                signers,
+                &creds.address_credentials.address,
+                HashIdPreimage::SorobanAuthorizationWithAddress(
+                    HashIdPreimageSorobanAuthorizationWithAddress {
+                        network_id,
+                        address: creds.address_credentials.address.clone(),
+                        invocation: root_invocation,
+                        nonce: creds.address_credentials.nonce,
+                        signature_expiration_ledger,
+                    },
+                ),
+            );
+            creds.address_credentials.signature_expiration_ledger = signature_expiration_ledger;
         }
     }
     out
+}
+
+fn nonce_key(address: &ScAddress, nonce: i64) -> LedgerKey {
+    LedgerKey::ContractData(LedgerKeyContractData {
+        contract: address.clone(),
+        key: ScVal::LedgerKeyNonce(ScNonceKey { nonce }),
+        durability: ContractDataDurability::Temporary,
+    })
+}
+
+fn nonce_entry(address: &ScAddress, nonce: i64) -> LedgerEntry {
+    ledger_entry(LedgerEntryData::ContractData(ContractDataEntry {
+        ext: ExtensionPoint::V0,
+        contract: address.clone(),
+        key: ScVal::LedgerKeyNonce(ScNonceKey { nonce }),
+        durability: ContractDataDurability::Temporary,
+        val: ScVal::Void,
+    }))
 }
 
 impl PartialEq<Self> for HostError {
@@ -172,7 +225,7 @@ impl From<LedgerEntryChange> for LedgerEntryChangeHelper {
 
 impl LedgerEntryChangeHelper {
     fn no_op_change(entry: &LedgerEntry, live_until_ledger: u32) -> Self {
-        let ledger_key = ledger_entry_to_ledger_key(entry, &Budget::default()).unwrap();
+        let ledger_key = ledger_entry_to_ledger_key_unmetered(entry);
         let durability = match &ledger_key {
             LedgerKey::ContractData(cd) => Some(cd.durability),
             LedgerKey::ContractCode(_) => Some(ContractDataDurability::Persistent),
@@ -279,34 +332,33 @@ fn invoke_host_function_helper_with_restored_entries(
         .iter()
         .map(|e| e.to_xdr(limits.clone()).unwrap())
         .collect();
-    let encoded_ledger_entries: Vec<Vec<u8>> = ledger_entries_with_ttl
+    let mut entry_by_key: HashMap<LedgerKey, (Vec<u8>, Option<TtlLedgerEntryMeta>)> =
+        HashMap::new();
+    for (le, ttl) in ledger_entries_with_ttl.iter() {
+        let key = ledger_entry_to_ledger_key_unmetered(le);
+        let encoded = le.to_xdr(limits.clone()).unwrap();
+        let ttl = ttl
+            .map(|live_until_ledger| {
+                Ok::<TtlLedgerEntryMeta, HostError>(TtlLedgerEntryMeta {
+                    live_until_ledger,
+                    entry_size_for_rent: entry_size_for_rent(
+                        &Budget::default(),
+                        &le,
+                        encoded.len() as u32,
+                    )?,
+                })
+            })
+            .transpose()?;
+        entry_by_key.insert(key, (encoded, ttl));
+    }
+    let encoded_ledger_entries: Vec<(Option<Vec<u8>>, Option<TtlLedgerEntryMeta>)> = resources
+        .footprint
+        .read_only
         .iter()
-        .map(|e| e.0.to_xdr(limits.clone()).unwrap())
-        .collect();
-    let encoded_ttl_entries: Vec<Vec<u8>> = ledger_entries_with_ttl
-        .iter()
-        .map(|e| {
-            let (le, ttl) = e;
-            let key = match &le.data {
-                LedgerEntryData::ContractData(cd) => {
-                    LedgerKey::ContractData(LedgerKeyContractData {
-                        contract: cd.contract.clone(),
-                        key: cd.key.clone(),
-                        durability: cd.durability,
-                    })
-                }
-                LedgerEntryData::ContractCode(code) => {
-                    LedgerKey::ContractCode(LedgerKeyContractCode {
-                        hash: code.hash.clone(),
-                    })
-                }
-                _ => {
-                    return vec![];
-                }
-            };
-            ttl_entry(&key, ttl.unwrap())
-                .to_xdr(limits.clone())
-                .unwrap()
+        .chain(resources.footprint.read_write.iter())
+        .map(|k| match entry_by_key.get(k) {
+            Some((bytes, ttl)) => (Some(bytes.clone()), *ttl),
+            None => (None, None),
         })
         .collect();
     let mut restored_contracts = HashSet::new();
@@ -334,7 +386,6 @@ fn invoke_host_function_helper_with_restored_entries(
         encoded_auth_entries.into_iter(),
         ledger_info.clone(),
         encoded_ledger_entries.into_iter(),
-        encoded_ttl_entries.into_iter(),
         prng_seed.to_vec(),
         &mut diagnostic_events,
         None,
@@ -393,18 +444,7 @@ fn build_module_cache_for_entries(
             if restored_contracts.contains(&contract_id) {
                 continue;
             }
-            // Currently module cache always uses V0 cost inputs, so the parsed
-            // module will also use them during instantiation.
-            let code_cost_inputs = VersionedContractCodeCostInputs::V0 {
-                wasm_bytes: cd.code.len(),
-            };
-            cache.parse_and_cache_module(
-                &ctx,
-                ledger_info.protocol_version,
-                &contract_id,
-                &cd.code,
-                code_cost_inputs,
-            )?;
+            cache.parse_and_cache_module_simple(&ctx, ledger_info.protocol_version, &cd.code)?;
         }
     }
     Ok(cache)
@@ -463,7 +503,7 @@ fn invoke_host_function_using_simulation_with_signers(
         enable_diagnostics,
         host_fn,
         source_account,
-        RecordingInvocationAuthMode::Recording(true),
+        RecordingInvocationAuthMode::recording(true, true),
         ledger_info,
         ledger_entries_with_ttl.clone(),
         prng_seed,
@@ -567,7 +607,7 @@ fn invoke_host_function_using_simulation_with_signers(
         // Update TTL of the entry corresponding to the key
         if let Some((_, ttl)) = ledger_entries_with_ttl
             .iter_mut()
-            .find(|(le, _)| ledger_entry_to_ledger_key(le, &Budget::default()).unwrap() == key)
+            .find(|(le, _)| ledger_entry_to_ledger_key_unmetered(le) == key)
         {
             *ttl = Some(restored_live_until_ledger);
         } else {
@@ -678,6 +718,23 @@ fn contract_data_entry(
     }))
 }
 
+fn build_auth_entry_with_nonce(
+    address: &ScAddress,
+    nonce: i64,
+    signature_expiration_ledger: u32,
+    root_invocation: SorobanAuthorizedInvocation,
+) -> SorobanAuthorizationEntry {
+    SorobanAuthorizationEntry {
+        credentials: SorobanCredentials::Address(SorobanAddressCredentials {
+            address: address.clone(),
+            nonce,
+            signature_expiration_ledger,
+            signature: ScVal::Void,
+        }),
+        root_invocation,
+    }
+}
+
 #[test]
 fn test_run_out_of_budget_before_calling_host() {
     let res = invoke_host_function_helper(
@@ -702,7 +759,7 @@ fn test_run_out_of_budget_before_calling_host_in_recording_mode() {
         true,
         &upload_wasm_host_fn(ADD_I32),
         &get_account_id([0; 32]),
-        RecordingInvocationAuthMode::Recording(true),
+        RecordingInvocationAuthMode::recording(true, true),
         &default_ledger_info(),
         vec![],
         &prng_seed(),
@@ -792,7 +849,7 @@ fn test_wasm_upload_success_in_recording_mode() {
         false,
         &upload_wasm_host_fn(ADD_I32),
         &get_account_id([123; 32]),
-        RecordingInvocationAuthMode::Recording(true),
+        RecordingInvocationAuthMode::recording(true, true),
         &ledger_info,
         vec![],
         &prng_seed(),
@@ -823,7 +880,8 @@ fn test_wasm_upload_success_in_recording_mode() {
         }]
     );
     assert!(res.auth.is_empty());
-    let (expected_insns, expected_write_bytes) = (1767593, 684);
+    expect!["1528075"].assert_eq(&res.resources.instructions.to_string());
+    expect!["684"].assert_eq(&res.resources.write_bytes.to_string());
     assert_eq!(
         res.resources,
         SorobanResources {
@@ -831,9 +889,9 @@ fn test_wasm_upload_success_in_recording_mode() {
                 read_only: Default::default(),
                 read_write: vec![ledger_key.clone()].try_into().unwrap()
             },
-            instructions: expected_insns,
+            instructions: res.resources.instructions,
             disk_read_bytes: 0,
-            write_bytes: expected_write_bytes,
+            write_bytes: res.resources.write_bytes,
         }
     );
 }
@@ -846,7 +904,7 @@ fn test_wasm_upload_failure_in_recording_mode() {
         true,
         &upload_wasm_host_fn(&[0_u8; 1000]),
         &get_account_id([123; 32]),
-        RecordingInvocationAuthMode::Recording(true),
+        RecordingInvocationAuthMode::recording(true, true),
         &ledger_info,
         vec![],
         &prng_seed(),
@@ -861,7 +919,7 @@ fn test_wasm_upload_failure_in_recording_mode() {
     ));
     assert!(res.ledger_changes.is_empty());
     assert!(res.auth.is_empty());
-    let expected_instructions = 1093647;
+    expect!["888468"].assert_eq(&res.resources.instructions.to_string());
     assert_eq!(
         res.resources,
         SorobanResources {
@@ -869,7 +927,7 @@ fn test_wasm_upload_failure_in_recording_mode() {
                 read_only: Default::default(),
                 read_write: Default::default(),
             },
-            instructions: expected_instructions,
+            instructions: res.resources.instructions,
             disk_read_bytes: 0,
             write_bytes: 0,
         }
@@ -884,7 +942,7 @@ fn test_unsupported_wasm_upload_failure_in_recording_mode() {
         true,
         &upload_wasm_host_fn(ADD_F32),
         &get_account_id([123; 32]),
-        RecordingInvocationAuthMode::Recording(true),
+        RecordingInvocationAuthMode::recording(true, true),
         &ledger_info,
         vec![],
         &prng_seed(),
@@ -981,6 +1039,66 @@ fn test_wasm_upload_with_incorrect_footprint_fails() {
     assert!(res.contract_events.is_empty());
     assert!(res.budget.get_cpu_insns_consumed().unwrap() > 0);
     assert!(res.budget.get_mem_bytes_consumed().unwrap() > 0);
+}
+
+#[test]
+fn test_contract_code_from_module_cache_is_not_decoded() {
+    let ledger_info = default_ledger_info();
+    let account = get_account_id([123; 32]);
+
+    let upload_result = invoke_host_function_helper(
+        false,
+        &upload_wasm_host_fn(AUTH_TEST_CONTRACT),
+        &resources(10_000_000, vec![], vec![get_wasm_key(AUTH_TEST_CONTRACT)]),
+        &account,
+        vec![],
+        &ledger_info,
+        vec![],
+        &prng_seed(),
+    )
+    .unwrap();
+    assert!(upload_result.invoke_result.is_ok());
+
+    let cd = CreateContractData::new([111; 32], AUTH_TEST_CONTRACT);
+
+    let invoke_result = invoke_host_function_using_simulation(
+        false,
+        &invoke_contract_host_fn(
+            &cd.contract_address,
+            "store",
+            vec![ScVal::Vec(Some(ScVec::default()))],
+        ),
+        &account,
+        &ledger_info,
+        vec![
+            (cd.contract_entry, Some(ledger_info.sequence_number + 1000)),
+            (cd.wasm_entry, Some(ledger_info.sequence_number + 1000)),
+        ],
+        &prng_seed(),
+    )
+    .unwrap();
+    assert!(invoke_result.invoke_result.is_ok());
+
+    // Sanity check the budgets - upload is much more expensive than invocation.
+    // Note, that this value is rough and can be adjusted if we e.g. optimize
+    // uploads.
+    assert!(
+        upload_result.budget.get_cpu_insns_consumed().unwrap()
+            > 10 * invoke_result.budget.get_cpu_insns_consumed().unwrap()
+    );
+    // Verify that deserialization cost is much lower in the invocation.
+    assert!(
+        upload_result
+            .budget
+            .get_tracker(ContractCostType::ValDeser)
+            .unwrap()
+            .cpu
+            > 10 * invoke_result
+                .budget
+                .get_tracker(ContractCostType::ValDeser)
+                .unwrap()
+                .cpu
+    );
 }
 
 #[test]
@@ -1086,6 +1204,19 @@ fn test_wasm_upload_success_with_extra_footprint_entries() {
         res.ledger_changes,
         vec![
             LedgerEntryChangeHelper {
+                read_only: true,
+                key: get_wasm_key(CONTRACT_STORAGE),
+                old_entry_size_bytes_for_rent: 0,
+                new_value: None,
+                ttl_change: Some(LedgerEntryLiveUntilChange {
+                    key_hash: compute_key_hash(&get_wasm_key(CONTRACT_STORAGE)),
+                    entry_type: LedgerEntryType::ContractCode,
+                    durability: ContractDataDurability::Persistent,
+                    old_live_until_ledger: 0,
+                    new_live_until_ledger: 0,
+                }),
+            },
+            LedgerEntryChangeHelper {
                 read_only: false,
                 key: get_wasm_key(ADD_I32),
                 old_entry_size_bytes_for_rent: 0,
@@ -1116,19 +1247,6 @@ fn test_wasm_upload_success_with_extra_footprint_entries() {
                     durability: ContractDataDurability::Persistent,
                     old_live_until_ledger: ledger_info.sequence_number + 1000,
                     new_live_until_ledger: ledger_info.sequence_number + 1000,
-                }),
-            },
-            LedgerEntryChangeHelper {
-                read_only: true,
-                key: get_wasm_key(CONTRACT_STORAGE),
-                old_entry_size_bytes_for_rent: 0,
-                new_value: None,
-                ttl_change: Some(LedgerEntryLiveUntilChange {
-                    key_hash: compute_key_hash(&get_wasm_key(CONTRACT_STORAGE)),
-                    entry_type: LedgerEntryType::ContractCode,
-                    durability: ContractDataDurability::Persistent,
-                    old_live_until_ledger: 0,
-                    new_live_until_ledger: 0,
                 }),
             },
         ]
@@ -1167,6 +1285,10 @@ fn test_create_contract_success() {
     assert_eq!(
         res.ledger_changes,
         vec![
+            LedgerEntryChangeHelper::no_op_change(
+                &cd.wasm_entry,
+                ledger_info.sequence_number + 100
+            ),
             LedgerEntryChangeHelper {
                 read_only: false,
                 key: cd.contract_key.clone(),
@@ -1182,10 +1304,6 @@ fn test_create_contract_success() {
                         - 1,
                 }),
             },
-            LedgerEntryChangeHelper::no_op_change(
-                &cd.wasm_entry,
-                ledger_info.sequence_number + 100
-            ),
         ]
     );
     assert!(res.budget.get_cpu_insns_consumed().unwrap() > 0);
@@ -1265,23 +1383,22 @@ fn test_create_contract_with_no_argument_constructor_success() {
     assert_eq!(
         res.ledger_changes,
         vec![
+            LedgerEntryChangeHelper::no_op_change(
+                &cd.wasm_entry,
+                ledger_info.sequence_number + 100
+            ),
             LedgerEntryChangeHelper {
                 read_only: false,
-                key: temp_entry_key.clone(),
+                key: cd.contract_key.clone(),
                 old_entry_size_bytes_for_rent: 0,
-                new_value: Some(contract_data_entry(
-                    &cd.contract_address,
-                    &symbol_sc_val("key"),
-                    &u32_sc_val(3),
-                    ContractDataDurability::Temporary
-                )),
+                new_value: Some(expected_contract_entry),
                 ttl_change: Some(LedgerEntryLiveUntilChange {
-                    key_hash: compute_key_hash(&temp_entry_key),
+                    key_hash: compute_key_hash(&cd.contract_key),
                     entry_type: LedgerEntryType::ContractData,
-                    durability: ContractDataDurability::Temporary,
+                    durability: ContractDataDurability::Persistent,
                     old_live_until_ledger: 0,
                     new_live_until_ledger: ledger_info.sequence_number
-                        + ledger_info.min_temp_entry_ttl
+                        + ledger_info.min_persistent_entry_ttl
                         - 1,
                 }),
             },
@@ -1307,23 +1424,24 @@ fn test_create_contract_with_no_argument_constructor_success() {
             },
             LedgerEntryChangeHelper {
                 read_only: false,
-                key: cd.contract_key.clone(),
+                key: temp_entry_key.clone(),
                 old_entry_size_bytes_for_rent: 0,
-                new_value: Some(expected_contract_entry),
+                new_value: Some(contract_data_entry(
+                    &cd.contract_address,
+                    &symbol_sc_val("key"),
+                    &u32_sc_val(3),
+                    ContractDataDurability::Temporary
+                )),
                 ttl_change: Some(LedgerEntryLiveUntilChange {
-                    key_hash: compute_key_hash(&cd.contract_key),
+                    key_hash: compute_key_hash(&temp_entry_key),
                     entry_type: LedgerEntryType::ContractData,
-                    durability: ContractDataDurability::Persistent,
+                    durability: ContractDataDurability::Temporary,
                     old_live_until_ledger: 0,
                     new_live_until_ledger: ledger_info.sequence_number
-                        + ledger_info.min_persistent_entry_ttl
+                        + ledger_info.min_temp_entry_ttl
                         - 1,
                 }),
             },
-            LedgerEntryChangeHelper::no_op_change(
-                &cd.wasm_entry,
-                ledger_info.sequence_number + 100
-            ),
         ]
     );
     assert!(res.budget.get_cpu_insns_consumed().unwrap() > 0);
@@ -1338,7 +1456,7 @@ fn test_create_contract_success_in_recording_mode() {
         true,
         &cd.host_fn,
         &cd.deployer,
-        RecordingInvocationAuthMode::Recording(true),
+        RecordingInvocationAuthMode::recording(true, true),
         &ledger_info,
         vec![(
             cd.wasm_entry.clone(),
@@ -1356,6 +1474,10 @@ fn test_create_contract_success_in_recording_mode() {
     assert_eq!(
         res.ledger_changes,
         vec![
+            LedgerEntryChangeHelper::no_op_change(
+                &cd.wasm_entry,
+                ledger_info.sequence_number + 100
+            ),
             LedgerEntryChangeHelper {
                 read_only: false,
                 key: cd.contract_key.clone(),
@@ -1371,13 +1493,11 @@ fn test_create_contract_success_in_recording_mode() {
                         - 1,
                 }),
             },
-            LedgerEntryChangeHelper::no_op_change(
-                &cd.wasm_entry,
-                ledger_info.sequence_number + 100
-            ),
         ]
     );
     assert_eq!(res.auth, vec![cd.auth_entry]);
+    expect!["285014"].assert_eq(&res.resources.instructions.to_string());
+    expect!["104"].assert_eq(&res.resources.write_bytes.to_string());
     assert_eq!(
         res.resources,
         SorobanResources {
@@ -1385,9 +1505,9 @@ fn test_create_contract_success_in_recording_mode() {
                 read_only: vec![cd.wasm_key].try_into().unwrap(),
                 read_write: vec![cd.contract_key].try_into().unwrap()
             },
-            instructions: 639602,
+            instructions: res.resources.instructions,
             disk_read_bytes: 0,
-            write_bytes: 104,
+            write_bytes: res.resources.write_bytes,
         }
     );
 }
@@ -1425,7 +1545,7 @@ fn test_create_contract_success_in_recording_mode_with_custom_account() {
         true,
         &cd.host_fn,
         &cd.deployer,
-        RecordingInvocationAuthMode::Recording(true),
+        RecordingInvocationAuthMode::recording(true, true),
         &ledger_info,
         vec![
             (
@@ -1462,6 +1582,18 @@ fn test_create_contract_success_in_recording_mode_with_custom_account() {
     assert_eq!(
         res.ledger_changes,
         vec![
+            LedgerEntryChangeHelper::no_op_change(
+                &custom_account_instance_entry,
+                ledger_info.sequence_number + 1000,
+            ),
+            LedgerEntryChangeHelper::no_op_change(
+                &cd.wasm_entry,
+                ledger_info.sequence_number + 100
+            ),
+            LedgerEntryChangeHelper::no_op_change(
+                &wasm_entry(custom_account_wasm),
+                ledger_info.sequence_number + 1000
+            ),
             LedgerEntryChangeHelper {
                 read_only: false,
                 key: cd.contract_key.clone(),
@@ -1477,10 +1609,6 @@ fn test_create_contract_success_in_recording_mode_with_custom_account() {
                         - 1,
                 }),
             },
-            LedgerEntryChangeHelper::no_op_change(
-                &custom_account_instance_entry,
-                ledger_info.sequence_number + 1000,
-            ),
             LedgerEntryChangeHelper {
                 read_only: false,
                 key: nonce_entry_key.clone(),
@@ -1503,24 +1631,17 @@ fn test_create_contract_success_in_recording_mode_with_custom_account() {
                         - 1,
                 }),
             },
-            LedgerEntryChangeHelper::no_op_change(
-                &cd.wasm_entry,
-                ledger_info.sequence_number + 100
-            ),
-            LedgerEntryChangeHelper::no_op_change(
-                &wasm_entry(custom_account_wasm),
-                ledger_info.sequence_number + 1000
-            ),
         ]
     );
     assert_eq!(res.auth, vec![cd.auth_entry]);
+    expect!["469852"].assert_eq(&res.resources.instructions.to_string());
+    expect!["176"].assert_eq(&res.resources.write_bytes.to_string());
     assert_eq!(
         res.resources,
         SorobanResources {
             footprint: LedgerFootprint {
                 read_only: vec![
-                    ledger_entry_to_ledger_key(&custom_account_instance_entry, &Budget::default())
-                        .unwrap(),
+                    ledger_entry_to_ledger_key_unmetered(&custom_account_instance_entry),
                     cd.wasm_key,
                     get_wasm_key(custom_account_wasm),
                 ]
@@ -1528,9 +1649,9 @@ fn test_create_contract_success_in_recording_mode_with_custom_account() {
                 .unwrap(),
                 read_write: vec![cd.contract_key, nonce_entry_key].try_into().unwrap()
             },
-            instructions: 1046760,
+            instructions: res.resources.instructions,
             disk_read_bytes: 0,
-            write_bytes: 176,
+            write_bytes: res.resources.write_bytes,
         }
     );
 }
@@ -1561,6 +1682,10 @@ fn test_create_contract_success_in_recording_mode_with_enforced_auth() {
     assert_eq!(
         res.ledger_changes,
         vec![
+            LedgerEntryChangeHelper::no_op_change(
+                &cd.wasm_entry,
+                ledger_info.sequence_number + 100
+            ),
             LedgerEntryChangeHelper {
                 read_only: false,
                 key: cd.contract_key.clone(),
@@ -1576,13 +1701,11 @@ fn test_create_contract_success_in_recording_mode_with_enforced_auth() {
                         - 1,
                 }),
             },
-            LedgerEntryChangeHelper::no_op_change(
-                &cd.wasm_entry,
-                ledger_info.sequence_number + 100
-            ),
         ]
     );
     assert_eq!(res.auth, vec![cd.auth_entry]);
+    expect!["286516"].assert_eq(&res.resources.instructions.to_string());
+    expect!["104"].assert_eq(&res.resources.write_bytes.to_string());
     assert_eq!(
         res.resources,
         SorobanResources {
@@ -1590,9 +1713,9 @@ fn test_create_contract_success_in_recording_mode_with_enforced_auth() {
                 read_only: vec![cd.wasm_key].try_into().unwrap(),
                 read_write: vec![cd.contract_key].try_into().unwrap()
             },
-            instructions: 641049,
+            instructions: res.resources.instructions,
             disk_read_bytes: 0,
-            write_bytes: 104,
+            write_bytes: res.resources.write_bytes,
         }
     );
 }
@@ -1655,6 +1778,14 @@ fn test_create_contract_success_with_extra_footprint_entries() {
     assert_eq!(
         res.ledger_changes,
         vec![
+            LedgerEntryChangeHelper::no_op_change(
+                &cd.wasm_entry,
+                ledger_info.sequence_number + 100
+            ),
+            LedgerEntryChangeHelper::no_op_change(
+                &cd2.wasm_entry,
+                ledger_info.sequence_number + 200
+            ),
             LedgerEntryChangeHelper {
                 read_only: false,
                 key: cd.contract_key.clone(),
@@ -1683,14 +1814,6 @@ fn test_create_contract_success_with_extra_footprint_entries() {
                     new_live_until_ledger: 0,
                 }),
             },
-            LedgerEntryChangeHelper::no_op_change(
-                &cd.wasm_entry,
-                ledger_info.sequence_number + 100
-            ),
-            LedgerEntryChangeHelper::no_op_change(
-                &cd2.wasm_entry,
-                ledger_info.sequence_number + 200
-            ),
         ]
     );
     assert!(res.budget.get_cpu_insns_consumed().unwrap() > 0);
@@ -1864,6 +1987,8 @@ fn test_invoke_contract_with_storage_ops_success() {
     assert_eq!(
         res.ledger_changes,
         vec![
+            contract_entry_change.clone(),
+            wasm_entry_change.clone(),
             LedgerEntryChangeHelper {
                 read_only: false,
                 key: data_key.clone(),
@@ -1879,8 +2004,6 @@ fn test_invoke_contract_with_storage_ops_success() {
                         - 1,
                 }),
             },
-            contract_entry_change.clone(),
-            wasm_entry_change.clone()
         ]
     );
 
@@ -1923,6 +2046,8 @@ fn test_invoke_contract_with_storage_ops_success() {
     assert_eq!(
         extend_res.ledger_changes,
         vec![
+            contract_entry_change.clone(),
+            wasm_entry_change.clone(),
             LedgerEntryChangeHelper {
                 read_only: true,
                 key: data_key.clone(),
@@ -1937,8 +2062,6 @@ fn test_invoke_contract_with_storage_ops_success() {
                     new_live_until_ledger: ledger_info.sequence_number + 5000,
                 }),
             },
-            contract_entry_change.clone(),
-            wasm_entry_change.clone()
         ]
     );
     assert!(extend_res.budget.get_cpu_insns_consumed().unwrap() > 0);
@@ -1965,7 +2088,7 @@ fn test_invoke_contract_with_storage_ops_success_in_recording_mode() {
         true,
         &host_fn,
         &cd.deployer,
-        RecordingInvocationAuthMode::Recording(true),
+        RecordingInvocationAuthMode::recording(true, true),
         &ledger_info,
         vec![
             (
@@ -2000,6 +2123,8 @@ fn test_invoke_contract_with_storage_ops_success_in_recording_mode() {
     assert_eq!(
         res.ledger_changes,
         vec![
+            contract_entry_change.clone(),
+            wasm_entry_change.clone(),
             LedgerEntryChangeHelper {
                 read_only: false,
                 key: data_key.clone(),
@@ -2015,11 +2140,11 @@ fn test_invoke_contract_with_storage_ops_success_in_recording_mode() {
                         - 1,
                 }),
             },
-            contract_entry_change.clone(),
-            wasm_entry_change.clone()
         ]
     );
     assert!(res.restored_rw_entry_ids.is_empty());
+    expect!["389804"].assert_eq(&res.resources.instructions.to_string());
+    expect!["80"].assert_eq(&res.resources.write_bytes.to_string());
     assert_eq!(
         res.resources,
         SorobanResources {
@@ -2029,9 +2154,9 @@ fn test_invoke_contract_with_storage_ops_success_in_recording_mode() {
                     .unwrap(),
                 read_write: vec![data_key.clone()].try_into().unwrap(),
             },
-            instructions: 791047,
+            instructions: res.resources.instructions,
             disk_read_bytes: 0,
-            write_bytes: 80,
+            write_bytes: res.resources.write_bytes,
         }
     );
 
@@ -2044,7 +2169,7 @@ fn test_invoke_contract_with_storage_ops_success_in_recording_mode() {
         true,
         &extend_host_fn,
         &cd.deployer,
-        RecordingInvocationAuthMode::Recording(true),
+        RecordingInvocationAuthMode::recording(true, true),
         &ledger_info,
         vec![
             (
@@ -2085,6 +2210,7 @@ fn test_invoke_contract_with_storage_ops_success_in_recording_mode() {
             wasm_entry_change.clone()
         ]
     );
+    expect!["381571"].assert_eq(&extend_res.resources.instructions.to_string());
     assert_eq!(
         extend_res.resources,
         SorobanResources {
@@ -2098,7 +2224,7 @@ fn test_invoke_contract_with_storage_ops_success_in_recording_mode() {
                 .unwrap(),
                 read_write: Default::default(),
             },
-            instructions: 902901,
+            instructions: extend_res.resources.instructions,
             disk_read_bytes: 0,
             write_bytes: 0,
         }
@@ -2236,6 +2362,12 @@ fn test_invoke_contract_with_storage_extension_and_autorestore() {
     // Wasm change is no-op, but it's not read-only.
     wasm_entry_change.read_only = false;
     wasm_entry_change.new_value = Some(cd.wasm_entry.clone());
+    wasm_entry_change.old_entry_size_bytes_for_rent = entry_size_for_rent(
+        &Budget::default(),
+        &cd.wasm_entry,
+        cd.wasm_entry.to_xdr(Limits::none()).unwrap().len() as u32,
+    )
+    .unwrap();
     let contract_entry_change = LedgerEntryChangeHelper {
         read_only: false,
         key: cd.contract_key.clone(),
@@ -2267,9 +2399,9 @@ fn test_invoke_contract_with_storage_extension_and_autorestore() {
     assert_eq!(
         res.ledger_changes,
         vec![
-            contract_data_change,
             contract_entry_change.clone(),
-            wasm_entry_change.clone()
+            wasm_entry_change.clone(),
+            contract_data_change,
         ]
     );
 }
@@ -2315,7 +2447,7 @@ fn test_auto_restore_with_extension_in_recording_mode() {
         true,
         &host_fn,
         &cd.deployer,
-        RecordingInvocationAuthMode::Recording(true),
+        RecordingInvocationAuthMode::recording(true, true),
         &ledger_info,
         le_with_ttl.clone(),
         &prng_seed(),
@@ -2384,6 +2516,7 @@ fn test_auto_restore_with_extension_in_recording_mode() {
         ]
     );
 
+    expect!["1047489"].assert_eq(&res.resources.instructions.to_string());
     assert_eq!(
         res.resources,
         SorobanResources {
@@ -2397,7 +2530,7 @@ fn test_auto_restore_with_extension_in_recording_mode() {
                 .try_into()
                 .unwrap(),
             },
-            instructions: 1562621,
+            instructions: res.resources.instructions,
             disk_read_bytes: data_entry_size + wasm_entry_size + instance_entry_size,
             write_bytes: data_entry_size + wasm_entry_size + instance_entry_size,
         }
@@ -2456,7 +2589,7 @@ fn test_auto_restore_with_overwrite_in_recording_mode() {
         true,
         &host_fn,
         &cd.deployer,
-        RecordingInvocationAuthMode::Recording(true),
+        RecordingInvocationAuthMode::recording(true, true),
         &ledger_info,
         le_with_ttl.clone(),
         &prng_seed(),
@@ -2489,6 +2622,10 @@ fn test_auto_restore_with_overwrite_in_recording_mode() {
     assert_eq!(
         res.ledger_changes,
         vec![
+            LedgerEntryChangeHelper::no_op_change(
+                &cd.wasm_entry,
+                ledger_info.sequence_number + 100_000
+            ),
             LedgerEntryChangeHelper {
                 read_only: false,
                 key: data_key.clone(),
@@ -2519,13 +2656,10 @@ fn test_auto_restore_with_overwrite_in_recording_mode() {
                         - 1,
                 }),
             },
-            LedgerEntryChangeHelper::no_op_change(
-                &cd.wasm_entry,
-                ledger_info.sequence_number + 100_000
-            ),
         ]
     );
 
+    expect!["404423"].assert_eq(&res.resources.instructions.to_string());
     assert_eq!(
         res.resources,
         SorobanResources {
@@ -2535,7 +2669,7 @@ fn test_auto_restore_with_overwrite_in_recording_mode() {
                     .try_into()
                     .unwrap(),
             },
-            instructions: 921385,
+            instructions: res.resources.instructions,
             disk_read_bytes: data_entry_size + instance_entry_size,
             write_bytes: data_entry_size + instance_entry_size,
         }
@@ -2584,7 +2718,7 @@ fn test_auto_restore_with_new_entry_in_recording_mode() {
         true,
         &host_fn,
         &cd.deployer,
-        RecordingInvocationAuthMode::Recording(true),
+        RecordingInvocationAuthMode::recording(true, true),
         &ledger_info,
         le_with_ttl.clone(),
         &prng_seed(),
@@ -2665,6 +2799,7 @@ fn test_auto_restore_with_new_entry_in_recording_mode() {
         ]
     );
     let wasm_entry_size = cd.wasm_entry.to_xdr(Limits::none()).unwrap().len() as u32;
+    expect!["1045762"].assert_eq(&res.resources.instructions.to_string());
     assert_eq!(
         res.resources,
         SorobanResources {
@@ -2678,7 +2813,7 @@ fn test_auto_restore_with_new_entry_in_recording_mode() {
                 .try_into()
                 .unwrap(),
             },
-            instructions: 1444181,
+            instructions: res.resources.instructions,
             disk_read_bytes: wasm_entry_size + instance_entry_size,
             write_bytes: data_entry_size + wasm_entry_size + instance_entry_size,
         }
@@ -2714,7 +2849,7 @@ fn test_auto_restore_with_expired_temp_entry_in_recording_mode() {
         true,
         &host_fn,
         &cd.deployer,
-        RecordingInvocationAuthMode::Recording(true),
+        RecordingInvocationAuthMode::recording(true, true),
         &ledger_info,
         vec![
             (
@@ -2801,6 +2936,7 @@ fn test_auto_restore_with_expired_temp_entry_in_recording_mode() {
         ]
     );
 
+    expect!["1037005"].assert_eq(&res.resources.instructions.to_string());
     assert_eq!(
         res.resources,
         SorobanResources {
@@ -2810,7 +2946,7 @@ fn test_auto_restore_with_expired_temp_entry_in_recording_mode() {
                     .try_into()
                     .unwrap(),
             },
-            instructions: 1561476,
+            instructions: res.resources.instructions,
             disk_read_bytes: wasm_entry_size + instance_entry_size,
             write_bytes: wasm_entry_size + instance_entry_size,
         }
@@ -2840,7 +2976,7 @@ fn test_auto_restore_with_recreated_temp_entry_in_recording_mode() {
         true,
         &host_fn,
         &cd.deployer,
-        RecordingInvocationAuthMode::Recording(true),
+        RecordingInvocationAuthMode::recording(true, true),
         &ledger_info,
         vec![
             (
@@ -2886,6 +3022,10 @@ fn test_auto_restore_with_recreated_temp_entry_in_recording_mode() {
     assert_eq!(
         res.ledger_changes,
         vec![
+            LedgerEntryChangeHelper::no_op_change(
+                &cd.contract_entry,
+                ledger_info.sequence_number + 100
+            ),
             LedgerEntryChangeHelper {
                 read_only: false,
                 key: data_key.clone(),
@@ -2901,10 +3041,6 @@ fn test_auto_restore_with_recreated_temp_entry_in_recording_mode() {
                         - 1,
                 }),
             },
-            LedgerEntryChangeHelper::no_op_change(
-                &cd.contract_entry,
-                ledger_info.sequence_number + 100
-            ),
             LedgerEntryChangeHelper {
                 read_only: false,
                 key: cd.wasm_key.clone(),
@@ -2923,6 +3059,7 @@ fn test_auto_restore_with_recreated_temp_entry_in_recording_mode() {
         ]
     );
 
+    expect!["1039655"].assert_eq(&res.resources.instructions.to_string());
     assert_eq!(
         res.resources,
         SorobanResources {
@@ -2930,7 +3067,7 @@ fn test_auto_restore_with_recreated_temp_entry_in_recording_mode() {
                 read_only: vec![cd.contract_key.clone()].try_into().unwrap(),
                 read_write: vec![data_key, cd.wasm_key.clone()].try_into().unwrap(),
             },
-            instructions: 1563649,
+            instructions: res.resources.instructions,
             disk_read_bytes: wasm_entry_size,
             write_bytes: wasm_entry_size + temp_entry_size,
         }
@@ -2982,7 +3119,7 @@ fn test_invoke_contract_with_storage_ops_success_using_simulation() {
         true,
         &extend_host_fn,
         &cd.deployer,
-        RecordingInvocationAuthMode::Recording(true),
+        RecordingInvocationAuthMode::recording(true, true),
         &ledger_info,
         vec![
             (
@@ -3298,4 +3435,735 @@ fn test_create_contract_authorized_by_custom_account() {
     )
     .unwrap();
     assert!(res.invoke_result.is_ok());
+}
+
+mod nonce_collision_tests {
+    use super::*;
+
+    fn account_key(account_id: &AccountId) -> LedgerKey {
+        LedgerKey::Account(crate::xdr::LedgerKeyAccount {
+            account_id: account_id.clone(),
+        })
+    }
+
+    fn invoke_with_nonces(
+        seed: [u8; 32],
+        auth_nonce: i64,
+        stored_nonce: i64,
+    ) -> InvokeHostFunctionHelperResult {
+        let mut prng = StdRng::from_seed(seed);
+        let signer_key = SigningKey::generate(&mut prng);
+        let signer_address = TestSigner::account(&signer_key).sc_address();
+        let signer_account_id = TestSigner::account(&signer_key).account_id();
+
+        let contract = CreateContractData::new([1; 32], AUTH_TEST_CONTRACT);
+        let source_account = get_account_id([123; 32]);
+        let ledger_info = default_ledger_info();
+        let nonce_live_until = ledger_info.sequence_number + 1000;
+
+        let tree = AuthContractInvocationNode {
+            address: contract.contract_address.clone(),
+            children: vec![],
+        };
+        let host_fn = auth_contract_invocation(vec![signer_address.clone()], tree.clone());
+
+        // Build and sign auth entry
+        let root_invocation = tree.into_authorized_invocation();
+        let auth_entry = build_auth_entry_with_nonce(
+            &signer_address,
+            auth_nonce,
+            ledger_info.sequence_number + 100,
+            root_invocation,
+        );
+        let dummy_host = Host::test_host();
+        let signers = vec![TestSigner::account(&signer_key)];
+        let signed_auth = sign_auth_entry(&dummy_host, &ledger_info, &signers, auth_entry);
+
+        // Build read-only keys: always include wasm and account
+        let mut ro_keys = vec![contract.wasm_key.clone(), account_key(&signer_account_id)];
+        // If there's a stored nonce different from auth_nonce, add it to ro
+        if stored_nonce != auth_nonce {
+            ro_keys.push(nonce_key(&signer_address, stored_nonce));
+        }
+
+        // Build read-write keys: always include contract and the auth nonce
+        let rw_keys = vec![
+            contract.contract_key.clone(),
+            nonce_key(&signer_address, auth_nonce),
+        ];
+
+        // Build ledger entries
+        let mut ledger_entries = vec![
+            (
+                contract.wasm_entry.clone(),
+                Some(ledger_info.sequence_number + 100),
+            ),
+            (
+                contract.contract_entry.clone(),
+                Some(ledger_info.sequence_number + 1000),
+            ),
+            (account_entry(&signer_account_id), None),
+        ];
+        ledger_entries.push((
+            nonce_entry(&signer_address, stored_nonce),
+            Some(nonce_live_until),
+        ));
+
+        invoke_host_function_helper(
+            true,
+            &host_fn,
+            &resources(100_000_000, ro_keys, rw_keys),
+            &source_account,
+            vec![signed_auth],
+            &ledger_info,
+            ledger_entries,
+            &prng_seed(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn test_nonce_collision_fails_auth() {
+        let collision_nonce: i64 = 12345;
+        let res = invoke_with_nonces([111; 32], collision_nonce, collision_nonce);
+
+        // Should fail because nonce already exists (replay attack detected)
+        assert!(HostError::result_matches_err(
+            res.invoke_result,
+            (ScErrorType::Auth, ScErrorCode::ExistingValue)
+        ));
+    }
+
+    #[test]
+    fn test_nonce_without_collision_succeeds() {
+        let res = invoke_with_nonces([222; 32], 22222, 11111);
+
+        // Should succeed because auth uses a different nonce
+        assert!(res.invoke_result.is_ok());
+    }
+}
+
+mod delegated_auth_tests {
+    use super::*;
+    use crate::xdr::{
+        ClaimableBalanceId, MuxedEd25519Account, PoolId, ScContractInstance, ScMap,
+        SorobanAddressCredentialsWithDelegates, SorobanDelegateSignature, Uint256,
+    };
+    use soroban_test_wasms::DELEGATED_AUTH_TEST_CONTRACT;
+
+    fn delegated_signer_key(delegate: &ScAddress) -> ScVal {
+        ScVal::Vec(Some(
+            vec![
+                ScVal::Symbol("DelegatedSigner".try_into().unwrap()),
+                ScVal::Address(delegate.clone()),
+            ]
+            .try_into()
+            .unwrap(),
+        ))
+    }
+
+    fn builtin_delegated_signature(addr: &ScAddress) -> ScVal {
+        ScVal::Vec(Some(
+            vec![
+                ScVal::Symbol("BuiltinDelegated".try_into().unwrap()),
+                ScVal::Address(addr.clone()),
+            ]
+            .try_into()
+            .unwrap(),
+        ))
+    }
+
+    fn payload_signature(payload: &[u8; 32]) -> ScVal {
+        ScVal::Vec(Some(
+            vec![
+                ScVal::Symbol("Payload".try_into().unwrap()),
+                ScVal::Bytes(payload.to_vec().try_into().unwrap()),
+            ]
+            .try_into()
+            .unwrap(),
+        ))
+    }
+
+    fn contract_instance_entry_with_delegated_signer(
+        contract: &ScAddress,
+        wasm: &[u8],
+        delegate: &ScAddress,
+    ) -> LedgerEntry {
+        let storage =
+            ScMap::sorted_from([(delegated_signer_key(delegate), ScVal::Bool(true))]).unwrap();
+        ledger_entry(LedgerEntryData::ContractData(ContractDataEntry {
+            ext: ExtensionPoint::V0,
+            contract: contract.clone(),
+            key: ScVal::LedgerKeyContractInstance,
+            durability: ContractDataDurability::Persistent,
+            val: ScVal::ContractInstance(ScContractInstance {
+                executable: ContractExecutable::Wasm(get_wasm_hash(wasm).try_into().unwrap()),
+                storage: Some(storage),
+            }),
+        }))
+    }
+
+    struct RunOpts {
+        delegate_payload_override: Option<[u8; 32]>,
+        delegate_address_override: Option<ScAddress>,
+        nonce: i64,
+        expiration_offset: i32,
+        pre_existing_nonce: bool,
+        use_delegate_contract_setup: bool,
+    }
+
+    impl Default for RunOpts {
+        fn default() -> Self {
+            Self {
+                delegate_payload_override: None,
+                delegate_address_override: None,
+                nonce: 123,
+                expiration_offset: 100,
+                pre_existing_nonce: false,
+                use_delegate_contract_setup: true,
+            }
+        }
+    }
+
+    fn run_delegated_auth(opts: RunOpts) -> Result<InvokeHostFunctionHelperResult, HostError> {
+        let account_contract = CreateContractData::new([1; 32], DELEGATED_AUTH_TEST_CONTRACT);
+        let delegate_account_contract =
+            CreateContractData::new([2; 32], DELEGATED_AUTH_TEST_CONTRACT);
+        let auth_contract = CreateContractData::new([3; 32], AUTH_TEST_CONTRACT);
+
+        let tree = AuthContractInvocationNode {
+            address: auth_contract.contract_address.clone(),
+            children: vec![],
+        };
+        let host_fn = auth_contract_invocation(
+            vec![account_contract.contract_address.clone()],
+            tree.clone(),
+        );
+        let root_invocation = tree.into_authorized_invocation();
+
+        let ledger_info = default_ledger_info();
+        let nonce = opts.nonce;
+        let signature_expiration_ledger =
+            (ledger_info.sequence_number as i64 + opts.expiration_offset as i64).max(0) as u32;
+        let network_id: Hash = ledger_info.network_id.try_into().unwrap();
+        let preimage = HashIdPreimage::SorobanAuthorizationWithAddress(
+            HashIdPreimageSorobanAuthorizationWithAddress {
+                network_id,
+                address: account_contract.contract_address.clone(),
+                invocation: root_invocation.clone(),
+                nonce,
+                signature_expiration_ledger,
+            },
+        );
+        let computed_payload: [u8; 32] =
+            Sha256::digest(&preimage.to_xdr(Limits::none()).unwrap()).into();
+        let delegate_payload = opts.delegate_payload_override.unwrap_or(computed_payload);
+        let delegate_address = opts
+            .delegate_address_override
+            .unwrap_or(delegate_account_contract.contract_address.clone());
+
+        let account_signature = if opts.use_delegate_contract_setup {
+            ScVal::Vec(Some(
+                vec![builtin_delegated_signature(&delegate_address)]
+                    .try_into()
+                    .unwrap(),
+            ))
+        } else {
+            ScVal::Void
+        };
+        let delegate_signature = if opts.use_delegate_contract_setup {
+            ScVal::Vec(Some(
+                vec![payload_signature(&delegate_payload)]
+                    .try_into()
+                    .unwrap(),
+            ))
+        } else {
+            ScVal::Void
+        };
+        let delegate_sig_entry = SorobanDelegateSignature {
+            address: delegate_address.clone(),
+            signature: delegate_signature,
+            nested_delegates: vec![].try_into().unwrap(),
+        };
+        let auth_entry = SorobanAuthorizationEntry {
+            credentials: SorobanCredentials::AddressWithDelegates(
+                SorobanAddressCredentialsWithDelegates {
+                    address_credentials: SorobanAddressCredentials {
+                        address: account_contract.contract_address.clone(),
+                        nonce,
+                        signature_expiration_ledger,
+                        signature: account_signature,
+                    },
+                    delegates: vec![delegate_sig_entry].try_into().unwrap(),
+                },
+            ),
+            root_invocation,
+        };
+
+        let source_account = get_account_id([99; 32]);
+        let ttl = Some(ledger_info.sequence_number + 1000);
+        let account_contract_entry = if opts.use_delegate_contract_setup {
+            contract_instance_entry_with_delegated_signer(
+                &account_contract.contract_address,
+                DELEGATED_AUTH_TEST_CONTRACT,
+                &delegate_address,
+            )
+        } else {
+            account_contract.contract_entry.clone()
+        };
+        let mut ledger_entries = vec![
+            (account_contract.wasm_entry.clone(), ttl),
+            (auth_contract.wasm_entry.clone(), ttl),
+            (account_contract_entry, ttl),
+            (auth_contract.contract_entry.clone(), ttl),
+        ];
+        if opts.use_delegate_contract_setup {
+            ledger_entries.push((delegate_account_contract.contract_entry.clone(), ttl));
+        }
+        if opts.pre_existing_nonce {
+            ledger_entries.push((
+                nonce_entry(&account_contract.contract_address, nonce),
+                Some(ledger_info.sequence_number + 1000),
+            ));
+        }
+        let mut ro_keys = vec![
+            account_contract.wasm_key.clone(),
+            auth_contract.wasm_key.clone(),
+            account_contract.contract_key.clone(),
+            auth_contract.contract_key.clone(),
+        ];
+        if opts.use_delegate_contract_setup {
+            ro_keys.push(delegate_account_contract.contract_key.clone());
+        }
+        let rw_keys = vec![nonce_key(&account_contract.contract_address, nonce)];
+        invoke_host_function_helper(
+            true,
+            &host_fn,
+            &resources(100_000_000, ro_keys, rw_keys),
+            &source_account,
+            vec![auth_entry],
+            &ledger_info,
+            ledger_entries,
+            &prng_seed(),
+        )
+    }
+
+    #[test]
+    fn test_delegated_auth_success() {
+        assert!(run_delegated_auth(RunOpts::default())
+            .unwrap()
+            .invoke_result
+            .is_ok());
+    }
+
+    #[test]
+    fn test_delegated_auth_failure_with_bad_delegate_payload() {
+        assert!(HostError::result_matches_err(
+            run_delegated_auth(RunOpts {
+                delegate_payload_override: Some([1; 32]),
+                ..RunOpts::default()
+            })
+            .unwrap()
+            .invoke_result,
+            (ScErrorType::Auth, ScErrorCode::InvalidAction)
+        ));
+    }
+
+    #[test]
+    fn test_delegated_auth_nonce_reuse_fails() {
+        assert!(HostError::result_matches_err(
+            run_delegated_auth(RunOpts {
+                pre_existing_nonce: true,
+                ..RunOpts::default()
+            })
+            .unwrap()
+            .invoke_result,
+            (ScErrorType::Auth, ScErrorCode::ExistingValue)
+        ));
+    }
+
+    #[test]
+    fn test_delegated_auth_expired_signature_fails() {
+        assert!(HostError::result_matches_err(
+            run_delegated_auth(RunOpts {
+                expiration_offset: -1,
+                ..RunOpts::default()
+            })
+            .unwrap()
+            .invoke_result,
+            (ScErrorType::Auth, ScErrorCode::InvalidInput)
+        ));
+    }
+
+    #[test]
+    fn test_muxed_delegate_address_is_rejected() {
+        let muxed = ScAddress::MuxedAccount(MuxedEd25519Account {
+            id: 7,
+            ed25519: Uint256([7; 32]),
+        });
+        assert!(HostError::result_matches_err(
+            run_delegated_auth(RunOpts {
+                delegate_address_override: Some(muxed),
+                nonce: 42,
+                use_delegate_contract_setup: false,
+                ..RunOpts::default()
+            }),
+            (ScErrorType::Object, ScErrorCode::InvalidInput)
+        ));
+    }
+
+    #[test]
+    fn test_claimable_balance_delegate_address_is_rejected() {
+        let cb = ScAddress::ClaimableBalance(ClaimableBalanceId::ClaimableBalanceIdTypeV0(Hash(
+            [8; 32],
+        )));
+        assert!(HostError::result_matches_err(
+            run_delegated_auth(RunOpts {
+                delegate_address_override: Some(cb),
+                nonce: 42,
+                use_delegate_contract_setup: false,
+                ..RunOpts::default()
+            }),
+            (ScErrorType::Object, ScErrorCode::InvalidInput)
+        ));
+    }
+
+    #[test]
+    fn test_liquidity_pool_delegate_address_is_rejected() {
+        let lp = ScAddress::LiquidityPool(PoolId(Hash([9; 32])));
+        assert!(HostError::result_matches_err(
+            run_delegated_auth(RunOpts {
+                delegate_address_override: Some(lp),
+                nonce: 42,
+                use_delegate_contract_setup: false,
+                ..RunOpts::default()
+            }),
+            (ScErrorType::Object, ScErrorCode::InvalidInput)
+        ));
+    }
+}
+
+mod cap_85_executable_reference {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    const OWNER_CONTRACT_ID: [u8; 32] = [9; 32];
+    const REF_TAG: &[u8] = b"exec ref";
+
+    struct ExternalRefContractData {
+        deployer: AccountId,
+        contract_key: LedgerKey,
+        contract_entry: LedgerEntry,
+        contract_address: ScAddress,
+        ref_key: LedgerKey,
+        ref_entry: LedgerEntry,
+        wasm_key: LedgerKey,
+        wasm_entry: LedgerEntry,
+        auth_entry: SorobanAuthorizationEntry,
+        host_fn: HostFunction,
+    }
+
+    impl ExternalRefContractData {
+        fn new(salt: [u8; 32], wasm: &[u8]) -> Self {
+            let deployer = get_account_id([123; 32]);
+            let contract_id_preimage = get_contract_id_preimage(&deployer, &salt);
+            let owner = ScAddress::Contract(ContractId(Hash(OWNER_CONTRACT_ID)));
+            let tag = ScString(REF_TAG.try_into().unwrap());
+            let executable = ContractExecutable::ExternalRef(ContractExecutableExternalRef {
+                executable_owner: owner.clone(),
+                tag: tag.clone(),
+            });
+            let create_args = CreateContractArgsV2 {
+                contract_id_preimage: contract_id_preimage.clone(),
+                executable: executable.clone(),
+                constructor_args: Default::default(),
+            };
+            let contract_address = ScAddress::Contract(ContractId(Hash(get_contract_id_hash(
+                &contract_id_preimage,
+            ))));
+            let contract_key = LedgerKey::ContractData(LedgerKeyContractData {
+                contract: contract_address.clone(),
+                key: ScVal::LedgerKeyContractInstance,
+                durability: ContractDataDurability::Persistent,
+            });
+            let contract_entry = ledger_entry(LedgerEntryData::ContractData(ContractDataEntry {
+                ext: ExtensionPoint::V0,
+                contract: contract_address.clone(),
+                key: ScVal::LedgerKeyContractInstance,
+                durability: ContractDataDurability::Persistent,
+                val: ScVal::ContractInstance(ScContractInstance {
+                    executable,
+                    storage: None,
+                }),
+            }));
+            let ref_key = LedgerKey::ContractData(LedgerKeyContractData {
+                contract: owner.clone(),
+                key: ScVal::ExecutableTag(tag.clone()),
+                durability: ContractDataDurability::Persistent,
+            });
+            let ref_entry = ledger_entry(LedgerEntryData::ContractData(ContractDataEntry {
+                ext: ExtensionPoint::V0,
+                contract: owner,
+                key: ScVal::ExecutableTag(tag),
+                durability: ContractDataDurability::Persistent,
+                val: bytes_sc_val(&get_wasm_hash(wasm)),
+            }));
+            let auth_entry = SorobanAuthorizationEntry {
+                credentials: SorobanCredentials::SourceAccount,
+                root_invocation: SorobanAuthorizedInvocation {
+                    function: SorobanAuthorizedFunction::CreateContractV2HostFn(
+                        create_args.clone(),
+                    ),
+                    sub_invocations: Default::default(),
+                },
+            };
+
+            Self {
+                deployer,
+                contract_key,
+                contract_entry,
+                contract_address,
+                ref_key,
+                ref_entry,
+                wasm_key: get_wasm_key(wasm),
+                wasm_entry: wasm_entry(wasm),
+                auth_entry,
+                host_fn: HostFunction::CreateContractV2(create_args),
+            }
+        }
+    }
+
+    #[test]
+    fn test_create_external_ref_contract_success() {
+        let cd = ExternalRefContractData::new([111; 32], ADD_I32);
+        let ledger_info = default_ledger_info();
+        let ref_live_until = ledger_info.sequence_number + 1000;
+        let wasm_live_until = ledger_info.sequence_number + 100;
+
+        let res = invoke_host_function_helper(
+            true,
+            &cd.host_fn,
+            &resources(
+                10_000_000,
+                vec![cd.ref_key.clone(), cd.wasm_key.clone()],
+                vec![cd.contract_key.clone()],
+            ),
+            &cd.deployer,
+            vec![cd.auth_entry],
+            &ledger_info,
+            vec![
+                (cd.ref_entry.clone(), Some(ref_live_until)),
+                (cd.wasm_entry.clone(), Some(wasm_live_until)),
+            ],
+            &prng_seed(),
+        )
+        .unwrap();
+        assert_eq!(
+            res.invoke_result.unwrap(),
+            ScVal::Address(cd.contract_address)
+        );
+        assert!(res.contract_events.is_empty());
+        assert_eq!(
+            res.ledger_changes,
+            vec![
+                LedgerEntryChangeHelper::no_op_change(&cd.ref_entry, ref_live_until),
+                LedgerEntryChangeHelper::no_op_change(&cd.wasm_entry, wasm_live_until),
+                LedgerEntryChangeHelper {
+                    read_only: false,
+                    key: cd.contract_key.clone(),
+                    old_entry_size_bytes_for_rent: 0,
+                    new_value: Some(cd.contract_entry),
+                    ttl_change: Some(LedgerEntryLiveUntilChange {
+                        key_hash: compute_key_hash(&cd.contract_key),
+                        entry_type: LedgerEntryType::ContractData,
+                        durability: ContractDataDurability::Persistent,
+                        old_live_until_ledger: 0,
+                        new_live_until_ledger: ledger_info.sequence_number
+                            + ledger_info.min_persistent_entry_ttl
+                            - 1,
+                    }),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn test_create_external_ref_contract_using_simulation() {
+        let cd = ExternalRefContractData::new([111; 32], ADD_I32);
+        let ledger_info = default_ledger_info();
+        let ref_live_until = ledger_info.sequence_number + 1000;
+        let wasm_live_until = ledger_info.sequence_number + 100;
+
+        // Run the same create path through simulation so recording-mode
+        // footprint, auth, events, and result are checked against enforcing.
+        let res = invoke_host_function_using_simulation(
+            true,
+            &cd.host_fn,
+            &cd.deployer,
+            &ledger_info,
+            vec![
+                (cd.ref_entry.clone(), Some(ref_live_until)),
+                (cd.wasm_entry.clone(), Some(wasm_live_until)),
+            ],
+            &prng_seed(),
+        )
+        .unwrap();
+        assert_eq!(
+            res.invoke_result.unwrap(),
+            ScVal::Address(cd.contract_address)
+        );
+        assert_eq!(
+            res.ledger_changes,
+            vec![
+                LedgerEntryChangeHelper::no_op_change(&cd.ref_entry, ref_live_until),
+                LedgerEntryChangeHelper::no_op_change(&cd.wasm_entry, wasm_live_until),
+                LedgerEntryChangeHelper {
+                    read_only: false,
+                    key: cd.contract_key.clone(),
+                    old_entry_size_bytes_for_rent: 0,
+                    new_value: Some(cd.contract_entry),
+                    ttl_change: Some(LedgerEntryLiveUntilChange {
+                        key_hash: compute_key_hash(&cd.contract_key),
+                        entry_type: LedgerEntryType::ContractData,
+                        durability: ContractDataDurability::Persistent,
+                        old_live_until_ledger: 0,
+                        new_live_until_ledger: ledger_info.sequence_number
+                            + ledger_info.min_persistent_entry_ttl
+                            - 1,
+                    }),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn test_create_external_ref_contract_with_v1_host_fn_using_simulation() {
+        let cd = ExternalRefContractData::new([112; 32], ADD_I32);
+        let ledger_info = default_ledger_info();
+        let ref_live_until = ledger_info.sequence_number + 1000;
+        let wasm_live_until = ledger_info.sequence_number + 100;
+        let HostFunction::CreateContractV2(create_args) = &cd.host_fn else {
+            panic!("unexpected host function");
+        };
+        let host_fn = HostFunction::CreateContract(CreateContractArgs {
+            contract_id_preimage: create_args.contract_id_preimage.clone(),
+            executable: create_args.executable.clone(),
+        });
+        let res = invoke_host_function_using_simulation(
+            true,
+            &host_fn,
+            &cd.deployer,
+            &ledger_info,
+            vec![
+                (cd.ref_entry.clone(), Some(ref_live_until)),
+                (cd.wasm_entry.clone(), Some(wasm_live_until)),
+            ],
+            &prng_seed(),
+        )
+        .unwrap();
+        assert_eq!(
+            res.invoke_result.unwrap(),
+            ScVal::Address(cd.contract_address)
+        );
+        assert_eq!(
+            res.ledger_changes,
+            vec![
+                LedgerEntryChangeHelper::no_op_change(&cd.ref_entry, ref_live_until),
+                LedgerEntryChangeHelper::no_op_change(&cd.wasm_entry, wasm_live_until),
+                LedgerEntryChangeHelper {
+                    read_only: false,
+                    key: cd.contract_key.clone(),
+                    old_entry_size_bytes_for_rent: 0,
+                    new_value: Some(cd.contract_entry),
+                    ttl_change: Some(LedgerEntryLiveUntilChange {
+                        key_hash: compute_key_hash(&cd.contract_key),
+                        entry_type: LedgerEntryType::ContractData,
+                        durability: ContractDataDurability::Persistent,
+                        old_live_until_ledger: 0,
+                        new_live_until_ledger: ledger_info.sequence_number
+                            + ledger_info.min_persistent_entry_ttl
+                            - 1,
+                    }),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn test_invoke_external_ref_contract_success() {
+        let cd = ExternalRefContractData::new([111; 32], ADD_I32);
+        let ledger_info = default_ledger_info();
+        let contract_live_until = ledger_info.sequence_number + 1000;
+        let ref_live_until = ledger_info.sequence_number + 2000;
+        let wasm_live_until = ledger_info.sequence_number + 100;
+        let host_fn = invoke_contract_host_fn(
+            &cd.contract_address,
+            "add",
+            vec![ScVal::I32(3), ScVal::I32(4)],
+        );
+
+        // Invoke a pre-existing external-ref contract with an enforcing
+        // footprint that includes the contract, ref entry, and resolved Wasm.
+        let res = invoke_host_function_helper(
+            true,
+            &host_fn,
+            &resources(
+                10_000_000,
+                vec![
+                    cd.contract_key.clone(),
+                    cd.ref_key.clone(),
+                    cd.wasm_key.clone(),
+                ],
+                vec![],
+            ),
+            &cd.deployer,
+            vec![],
+            &ledger_info,
+            vec![
+                (cd.contract_entry.clone(), Some(contract_live_until)),
+                (cd.ref_entry.clone(), Some(ref_live_until)),
+                (cd.wasm_entry.clone(), Some(wasm_live_until)),
+            ],
+            &prng_seed(),
+        )
+        .unwrap();
+        assert_eq!(res.invoke_result.unwrap(), ScVal::I32(7));
+
+        assert_eq!(
+            res.ledger_changes,
+            vec![
+                LedgerEntryChangeHelper::no_op_change(&cd.contract_entry, contract_live_until),
+                LedgerEntryChangeHelper::no_op_change(&cd.ref_entry, ref_live_until),
+                LedgerEntryChangeHelper::no_op_change(&cd.wasm_entry, wasm_live_until),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_invoke_external_ref_contract_using_simulation() {
+        let cd = ExternalRefContractData::new([111; 32], ADD_I32);
+        let ledger_info = default_ledger_info();
+        let host_fn = invoke_contract_host_fn(
+            &cd.contract_address,
+            "add",
+            vec![ScVal::I32(3), ScVal::I32(4)],
+        );
+
+        // Run the external-ref invocation through simulation to verify the
+        // recorded footprint and result match enforcing execution.
+        let res = invoke_host_function_using_simulation(
+            true,
+            &host_fn,
+            &cd.deployer,
+            &ledger_info,
+            vec![
+                (cd.contract_entry, Some(ledger_info.sequence_number + 1000)),
+                (cd.ref_entry, Some(ledger_info.sequence_number + 2000)),
+                (cd.wasm_entry, Some(ledger_info.sequence_number + 100)),
+            ],
+            &prng_seed(),
+        )
+        .unwrap();
+        assert_eq!(res.invoke_result.unwrap(), ScVal::I32(7));
+    }
 }

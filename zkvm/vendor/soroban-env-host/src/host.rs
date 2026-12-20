@@ -6,21 +6,20 @@ use crate::{
     budget::{AsBudget, Budget},
     builtin_contracts::common_types::AddressExecutable,
     events::{diagnostic::DiagnosticLevel, Events, InternalEventsBuffer},
-    host_object::{HostMap, HostObject, HostVec, MuxedScAddress},
-    impl_bignum_host_fns, impl_bignum_host_fns_rhs_u32, impl_bls12_381_fr_arith_host_fns,
+    host_object::{ExecutableTag, HostMap, HostObject, HostVec, MuxedScAddress},
+    impl_bignum_host_fns, impl_bls12_381_fr_arith_host_fns, impl_bn254_fr_arith_host_fns,
     impl_wrapping_obj_from_num, impl_wrapping_obj_to_num,
     num::*,
     storage::Storage,
     vm::ModuleCache,
     xdr::{
         int128_helpers, AccountId, Asset, ContractCostType, ContractEventType, ContractExecutable,
-        ContractId, ContractIdPreimage, ContractIdPreimageFromAddress, CreateContractArgsV2,
-        Duration, Hash, LedgerEntryData, PublicKey, ScAddress, ScBytes, ScErrorCode, ScErrorType,
-        ScString, ScSymbol, ScVal, TimePoint, Uint256,
+        ContractIdPreimage, CreateContractArgsV2, Duration, LedgerEntryData, PublicKey, ScAddress,
+        ScBytes, ScErrorCode, ScErrorType, ScString, ScSymbol, ScVal, TimePoint,
     },
-    AddressObject, Bool, BytesObject, Compare, ConversionError, EnvBase, Error, LedgerInfo,
-    MapObject, Object, StorageType, StringObject, Symbol, SymbolObject, SymbolSmall, TryFromVal,
-    TryIntoVal, Val, VecObject, VmCaller, VmCallerEnv, Void,
+    AddressObject, Bool, BytesObject, Compare, ContractTtlExtension, ConversionError, EnvBase,
+    Error, ExecutableTagObject, LedgerInfo, MapObject, Object, StorageType, StringObject, Symbol,
+    SymbolObject, SymbolSmall, TryFromVal, TryIntoVal, Val, VecObject, VmCaller, VmCallerEnv, Void,
 };
 
 mod comparison;
@@ -31,6 +30,7 @@ pub(crate) mod error;
 pub(crate) mod frame;
 #[cfg(any(test, feature = "testutils"))]
 pub mod invocation_metering;
+pub(crate) mod ledger_entry;
 pub(crate) mod ledger_info_helper;
 pub(crate) mod lifecycle;
 mod mem_helper;
@@ -58,6 +58,7 @@ use self::{
     prng::Prng,
 };
 
+use crate::crypto::PointValidationMode;
 use crate::host::error::TryBorrowOrErr;
 #[cfg(any(test, feature = "testutils"))]
 pub use frame::ContractFunctionSet;
@@ -69,23 +70,28 @@ use rand_chacha::ChaCha20Rng;
 use invocation_metering::InvocationMeter;
 
 #[cfg(any(test, feature = "testutils"))]
-#[derive(Clone, Copy)]
-pub enum ContractInvocationEvent {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InvocationEvent {
     Start,
     Finish,
 }
 
 #[cfg(any(test, feature = "testutils"))]
-pub type ContractInvocationHook = Rc<dyn for<'a> Fn(&'a Host, ContractInvocationEvent) -> ()>;
+pub type InvocationHook = Rc<dyn for<'a> Fn(&'a Host, InvocationEvent)>;
+
+#[cfg(any(test, feature = "testutils"))]
+#[deprecated(note = "replaced by InvocationEvent")]
+pub type ContractInvocationEvent = InvocationEvent;
+
+#[cfg(any(test, feature = "testutils"))]
+#[deprecated(note = "replaced by InvocationHook")]
+pub type ContractInvocationHook = InvocationHook;
 
 #[cfg(any(test, feature = "testutils"))]
 #[derive(Clone, Default)]
 pub struct CoverageScoreboard {
     pub vm_to_vm_calls: usize,
 }
-
-// The soroban 25.x host only supports protocol 25 and later.
-pub(crate) const MIN_LEDGER_PROTOCOL_VERSION: u32 = 25;
 
 #[derive(Clone, Default)]
 struct HostImpl {
@@ -123,12 +129,15 @@ struct HostImpl {
     // yet another unmetered PRNG to the host.
     #[cfg(any(test, feature = "testutils"))]
     test_prng: RefCell<Option<ChaCha20Rng>>,
-    // Note: we're not going to charge metering for testutils because it's out of the scope
-    // of what users will be charged for in production -- it's scaffolding for testing a contract,
-    // but shouldn't be charged to the contract itself (and will never be compiled-in to
-    // production hosts)
+    // Container for the 'native' contract executables that executed via an
+    // externally provided compiled-in function set instead of the Wasm VM.
+    // This emulates the the contract lifecycle and storage layout for the most
+    // part, including storing the 'Wasm' code for the native contracts in a
+    // contract code entry. The code is just a short identifier string however,
+    // so do not expect this to approximate e.g. storage costs incurred by the
+    // real Wasm corresponding to the native contract.
     #[cfg(any(test, feature = "testutils"))]
-    contracts: RefCell<std::collections::BTreeMap<ContractId, Rc<dyn ContractFunctionSet>>>,
+    test_contract_registry: RefCell<lifecycle::TestContractRegistry>,
     // Store a copy of the `AuthorizationManager` for the last host function
     // invocation. In order to emulate the production behavior in tests, we reset
     // authorization manager after every invocation (as it's not meant to be
@@ -146,13 +155,13 @@ struct HostImpl {
     // calls in debug mode.
     #[doc(hidden)]
     disable_tracing: RefCell<bool>,
-    // Store a simple contract invocation hook for public usage.
-    // The hook triggers when the top-level contract invocation
-    // starts and when it ends.
+    // Store a simple invocation hook for public usage. The hook triggers
+    // when a new top-level invocation starts with an InvocationEvent::Start
+    // event, and when that invocation finishes with an InvocationEvent::Finish
+    // event.
     #[doc(hidden)]
     #[cfg(any(test, feature = "testutils"))]
-    top_contract_invocation_hook: RefCell<Option<ContractInvocationHook>>,
-
+    invocation_hook: RefCell<Option<InvocationHook>>,
     // A utility to help us measure certain key events we're interested
     // in observing the coverage of. Only written-to, never read, it
     // exists only so that we can observe in aggregated code-coverage
@@ -278,7 +287,12 @@ impl_checked_borrow_helpers!(
 );
 
 #[cfg(any(test, feature = "testutils"))]
-impl_checked_borrow_helpers!(contracts, std::collections::BTreeMap<ContractId, Rc<dyn ContractFunctionSet>>, try_borrow_contracts, try_borrow_contracts_mut);
+impl_checked_borrow_helpers!(
+    test_contract_registry,
+    lifecycle::TestContractRegistry,
+    try_borrow_test_contract_registry,
+    try_borrow_test_contract_registry_mut
+);
 
 #[cfg(any(test, feature = "testutils"))]
 impl_checked_borrow_helpers!(
@@ -304,10 +318,10 @@ impl_checked_borrow_helpers!(
 
 #[cfg(any(test, feature = "testutils"))]
 impl_checked_borrow_helpers!(
-    top_contract_invocation_hook,
-    Option<ContractInvocationHook>,
-    try_borrow_top_contract_invocation_hook,
-    try_borrow_top_contract_invocation_hook_mut
+    invocation_hook,
+    Option<InvocationHook>,
+    try_borrow_invocation_hook,
+    try_borrow_invocation_hook_mut
 );
 
 #[cfg(any(test, feature = "testutils"))]
@@ -373,13 +387,13 @@ impl Host {
             #[cfg(any(test, feature = "testutils"))]
             test_prng: RefCell::new(None),
             #[cfg(any(test, feature = "testutils"))]
-            contracts: Default::default(),
+            test_contract_registry: Default::default(),
             #[cfg(any(test, feature = "testutils"))]
             previous_authorization_manager: RefCell::new(None),
             trace_hook: RefCell::new(None),
             disable_tracing: RefCell::new(false),
             #[cfg(any(test, feature = "testutils"))]
-            top_contract_invocation_hook: RefCell::new(None),
+            invocation_hook: RefCell::new(None),
             #[cfg(any(test, feature = "testutils"))]
             coverage_scoreboard: Default::default(),
             #[cfg(any(test, feature = "recording_mode"))]
@@ -564,8 +578,14 @@ impl Host {
         // allow it in production because it risks replaying an old contract
         // with the new VM and thereby (subtly!) replaying its execution costs
         // wrong.
-        #[cfg(not(test))]
-        if proto < MIN_LEDGER_PROTOCOL_VERSION {
+        //
+        // We also bypass this check when the "next" feature is enabled. "next"
+        // is the unsafe-for-production simulation build whose interface protocol
+        // is bumped one ahead of the host's base protocol; a "next" host can be used
+        // as the current host for both its base protocol and the next one, so it
+        // must be allowed to run the base protocol below its interface version.
+        #[cfg(not(any(test, feature = "next")))]
+        if proto < meta::INTERFACE_VERSION.protocol {
             return Err(self.err(
                 ScErrorType::Context,
                 ScErrorCode::InternalError,
@@ -754,42 +774,6 @@ impl Host {
             })
     }
 
-    fn create_contract_impl(
-        &self,
-        deployer: AddressObject,
-        wasm_hash: BytesObject,
-        salt: BytesObject,
-        constructor_args: Option<VecObject>,
-    ) -> Result<AddressObject, HostError> {
-        let contract_id_preimage = ContractIdPreimage::Address(ContractIdPreimageFromAddress {
-            address: self.visit_obj(deployer, |addr: &ScAddress| addr.metered_clone(self))?,
-            salt: self.u256_from_bytesobj_input("contract_id_salt", salt)?,
-        });
-        let executable =
-            ContractExecutable::Wasm(self.hash_from_bytesobj_input("wasm_hash", wasm_hash)?);
-        let (constructor_args, constructor_args_vec) = if let Some(v) = constructor_args {
-            (
-                self.vecobject_to_scval_vec(v)?.to_vec(),
-                self.call_args_from_obj(v)?,
-            )
-        } else {
-            (vec![], vec![])
-        };
-        let args = CreateContractArgsV2 {
-            contract_id_preimage,
-            executable,
-            constructor_args: constructor_args.try_into().map_err(|_| {
-                self.err(
-                    ScErrorType::Value,
-                    ScErrorCode::InternalError,
-                    "couldn't convert constructor args vector to XDR",
-                    &[],
-                )
-            })?,
-        };
-        self.create_contract_internal(Some(deployer), args, constructor_args_vec)
-    }
-
     /// Returns true if the Host contains the same instance of HostImpl and therefore changes to
     /// one will be observable via the other. If true, both are essentially the same Host.
     pub fn is_same(&self, other: &Self) -> bool {
@@ -843,7 +827,8 @@ impl EnvBase for Host {
             | (HostObject::String(_), Tag::StringObject)
             | (HostObject::Symbol(_), Tag::SymbolObject)
             | (HostObject::Address(_), Tag::AddressObject)
-            | (HostObject::MuxedAddress(_), Tag::MuxedAddressObject) => Ok(()),
+            | (HostObject::MuxedAddress(_), Tag::MuxedAddressObject)
+            | (HostObject::ExecutableTag(_), Tag::ExecutableTagObject) => Ok(()),
             _ => Err(self.err(
                 xdr::ScErrorType::Value,
                 xdr::ScErrorCode::InvalidInput,
@@ -1025,26 +1010,7 @@ impl EnvBase for Host {
 
     fn map_new_from_slices(&self, keys: &[&str], vals: &[Val]) -> Result<MapObject, HostError> {
         call_trace_env_call!(self, keys.len());
-        if keys.len() != vals.len() {
-            return Err(self.err(
-                ScErrorType::Object,
-                ScErrorCode::UnexpectedSize,
-                "differing key and value slice lengths when creating map from slices",
-                &[],
-            ));
-        }
-        Vec::<(Val, Val)>::charge_bulk_init_cpy(keys.len() as u64, self)?;
-        let map_vec = keys
-            .iter()
-            .zip(vals.iter().copied())
-            .map(|(key_str, val)| {
-                let sym = Symbol::try_from_val(self, key_str)?;
-                self.check_val_integrity(val)?;
-                Ok((sym.to_val(), val))
-            })
-            .collect::<Result<Vec<(Val, Val)>, HostError>>()?;
-        let map = HostMap::from_map_with_host(map_vec, self)?;
-        let res = self.add_host_object(map);
+        let res = self.map_new_from_slices_impl(keys, vals, false);
         call_trace_env_ret!(self, res);
         res
     }
@@ -1056,36 +1022,30 @@ impl EnvBase for Host {
         vals: &mut [Val],
     ) -> Result<Void, HostError> {
         call_trace_env_call!(self, map, keys.len());
-        if keys.len() != vals.len() {
-            return Err(self.err(
-                ScErrorType::Object,
-                ScErrorCode::UnexpectedSize,
-                "differing key and value slice lengths when unpacking map to slice",
-                &[],
-            ));
-        }
-        self.visit_obj(map, |hm: &HostMap| {
-            if hm.len() != vals.len() {
-                return Err(self.err(
-                    ScErrorType::Object,
-                    ScErrorCode::UnexpectedSize,
-                    "differing host map and output slice lengths when unpacking map to slice",
-                    &[],
-                ));
-            }
+        let res = self.map_unpack_to_slice_impl(map, keys, vals, false);
+        call_trace_env_ret!(self, res);
+        res
+    }
 
-            for (ik, mk) in keys.iter().zip(hm.keys(self)?) {
-                let sym: Symbol = mk.try_into()?;
-                self.check_symbol_matches(ik.as_bytes(), sym)?;
-            }
+    fn sparse_map_new_from_slices(
+        &self,
+        keys: &[&str],
+        vals: &[Val],
+    ) -> Result<MapObject, HostError> {
+        call_trace_env_call!(self, keys.len());
+        let res = self.map_new_from_slices_impl(keys, vals, true);
+        call_trace_env_ret!(self, res);
+        res
+    }
 
-            metered_clone::charge_shallow_copy::<Val>(keys.len() as u64, self)?;
-            for (iv, mv) in vals.iter_mut().zip(hm.values(self)?) {
-                *iv = *mv;
-            }
-            Ok(())
-        })?;
-        let res = Ok(Val::VOID);
+    fn sparse_map_unpack_to_slice(
+        &self,
+        map: MapObject,
+        keys: &[&str],
+        vals: &mut [Val],
+    ) -> Result<Void, HostError> {
+        call_trace_env_call!(self, map, keys.len());
+        let res = self.map_unpack_to_slice_impl(map, keys, vals, true);
         call_trace_env_ret!(self, res);
         res
     }
@@ -1214,7 +1174,7 @@ impl VmCallerEnv for Host {
                 ContractCostType::MemCpy,
                 Some((len as u64).saturating_mul(8)),
             )?;
-            self.metered_vm_read_vals_from_linear_memory::<8, Val>(
+            self.metered_vm_read_vals_from_linear_memory(
                 vmcaller,
                 &vm,
                 pos,
@@ -1230,37 +1190,37 @@ impl VmCallerEnv for Host {
 
     // Metered: covered by `visit`.
     fn obj_cmp(&self, _vmcaller: &mut VmCaller<Host>, a: Val, b: Val) -> Result<i64, HostError> {
-        let res = match {
-            match (Object::try_from(a), Object::try_from(b)) {
-                // We were given two objects: compare them.
-                (Ok(a), Ok(b)) => self.visit_obj_untyped(a, |ao| {
-                    // They might each be None but that's ok, None compares less than Some.
-                    self.visit_obj_untyped(b, |bo| Ok(Some(self.compare(&ao, &bo)?)))
-                })?,
+        let partial_res = match (Object::try_from(a), Object::try_from(b)) {
+            // We were given two objects: compare them.
+            (Ok(a), Ok(b)) => self.visit_obj_untyped(a, |ao| {
+                // They might each be None but that's ok, None compares less than Some.
+                self.visit_obj_untyped(b, |bo| Ok(Some(self.compare(&ao, &bo)?)))
+            })?,
 
-                // We were given an object and a non-object: try a small-value comparison.
-                (Ok(a), Err(_)) => self
-                    .visit_obj_untyped(a, |aobj| aobj.try_compare_to_small(self.as_budget(), b))?,
-                // Same as previous case, but reversing the resulting order.
-                (Err(_), Ok(b)) => self.visit_obj_untyped(b, |bobj| {
-                    let ord = bobj.try_compare_to_small(self.as_budget(), a)?;
-                    Ok(match ord {
-                        Some(Ordering::Less) => Some(Ordering::Greater),
-                        Some(Ordering::Greater) => Some(Ordering::Less),
-                        other => other,
-                    })
-                })?,
-                // We should have been given at least one object.
-                (Err(_), Err(_)) => {
-                    return Err(self.err(
-                        ScErrorType::Value,
-                        ScErrorCode::UnexpectedType,
-                        "two non-object args to obj_cmp",
-                        &[a, b],
-                    ));
-                }
+            // We were given an object and a non-object: try a small-value comparison.
+            (Ok(a), Err(_)) => {
+                self.visit_obj_untyped(a, |aobj| aobj.try_compare_to_small(self.as_budget(), b))?
             }
-        } {
+            // Same as previous case, but reversing the resulting order.
+            (Err(_), Ok(b)) => self.visit_obj_untyped(b, |bobj| {
+                let ord = bobj.try_compare_to_small(self.as_budget(), a)?;
+                Ok(match ord {
+                    Some(Ordering::Less) => Some(Ordering::Greater),
+                    Some(Ordering::Greater) => Some(Ordering::Less),
+                    other => other,
+                })
+            })?,
+            // We should have been given at least one object.
+            (Err(_), Err(_)) => {
+                return Err(self.err(
+                    ScErrorType::Value,
+                    ScErrorCode::UnexpectedType,
+                    "two non-object args to obj_cmp",
+                    &[a, b],
+                ));
+            }
+        };
+        let res = match partial_res {
             // If any of the above got us a result, great, use it.
             Some(res) => res,
 
@@ -1589,35 +1549,111 @@ impl VmCallerEnv for Host {
         })
     }
 
-    impl_bignum_host_fns!(u256_add, checked_add, U256, U256Val, Int256AddSub);
-    impl_bignum_host_fns!(u256_sub, checked_sub, U256, U256Val, Int256AddSub);
-    impl_bignum_host_fns!(u256_mul, checked_mul, U256, U256Val, Int256Mul);
-    impl_bignum_host_fns!(u256_div, checked_div, U256, U256Val, Int256Div);
+    impl_bignum_host_fns!(u256_add, checked_add, U256, U256Val, U256Val, Int256AddSub);
+    impl_bignum_host_fns!(u256_sub, checked_sub, U256, U256Val, U256Val, Int256AddSub);
+    impl_bignum_host_fns!(u256_mul, checked_mul, U256, U256Val, U256Val, Int256Mul);
+    impl_bignum_host_fns!(u256_div, checked_div, U256, U256Val, U256Val, Int256Div);
     impl_bignum_host_fns!(
         u256_rem_euclid,
         checked_rem_euclid,
         U256,
         U256Val,
+        U256Val,
         Int256Div
     );
-    impl_bignum_host_fns_rhs_u32!(u256_pow, checked_pow, U256, U256Val, Int256Pow);
-    impl_bignum_host_fns_rhs_u32!(u256_shl, checked_shl, U256, U256Val, Int256Shift);
-    impl_bignum_host_fns_rhs_u32!(u256_shr, checked_shr, U256, U256Val, Int256Shift);
+    impl_bignum_host_fns!(u256_pow, checked_pow, U256, U256Val, U32Val, Int256Pow);
+    impl_bignum_host_fns!(u256_shl, checked_shl, U256, U256Val, U32Val, Int256Shift);
+    impl_bignum_host_fns!(u256_shr, checked_shr, U256, U256Val, U32Val, Int256Shift);
 
-    impl_bignum_host_fns!(i256_add, checked_add, I256, I256Val, Int256AddSub);
-    impl_bignum_host_fns!(i256_sub, checked_sub, I256, I256Val, Int256AddSub);
-    impl_bignum_host_fns!(i256_mul, checked_mul, I256, I256Val, Int256Mul);
-    impl_bignum_host_fns!(i256_div, checked_div, I256, I256Val, Int256Div);
+    impl_bignum_host_fns!(i256_add, checked_add, I256, I256Val, I256Val, Int256AddSub);
+    impl_bignum_host_fns!(i256_sub, checked_sub, I256, I256Val, I256Val, Int256AddSub);
+    impl_bignum_host_fns!(i256_mul, checked_mul, I256, I256Val, I256Val, Int256Mul);
+    impl_bignum_host_fns!(i256_div, checked_div, I256, I256Val, I256Val, Int256Div);
     impl_bignum_host_fns!(
         i256_rem_euclid,
         checked_rem_euclid,
         I256,
         I256Val,
+        I256Val,
         Int256Div
     );
-    impl_bignum_host_fns_rhs_u32!(i256_pow, checked_pow, I256, I256Val, Int256Pow);
-    impl_bignum_host_fns_rhs_u32!(i256_shl, checked_shl, I256, I256Val, Int256Shift);
-    impl_bignum_host_fns_rhs_u32!(i256_shr, checked_shr, I256, I256Val, Int256Shift);
+    impl_bignum_host_fns!(i256_pow, checked_pow, I256, I256Val, U32Val, Int256Pow);
+    impl_bignum_host_fns!(i256_shl, checked_shl, I256, I256Val, U32Val, Int256Shift);
+    impl_bignum_host_fns!(i256_shr, checked_shr, I256, I256Val, U32Val, Int256Shift);
+
+    impl_bignum_host_fns!(
+        u256_checked_add,
+        checked_add,
+        U256,
+        U256Val,
+        U256Val,
+        Int256AddSub,
+        checked
+    );
+    impl_bignum_host_fns!(
+        u256_checked_sub,
+        checked_sub,
+        U256,
+        U256Val,
+        U256Val,
+        Int256AddSub,
+        checked
+    );
+    impl_bignum_host_fns!(
+        u256_checked_mul,
+        checked_mul,
+        U256,
+        U256Val,
+        U256Val,
+        Int256Mul,
+        checked
+    );
+    impl_bignum_host_fns!(
+        u256_checked_pow,
+        checked_pow,
+        U256,
+        U256Val,
+        U32Val,
+        Int256Pow,
+        checked
+    );
+
+    impl_bignum_host_fns!(
+        i256_checked_add,
+        checked_add,
+        I256,
+        I256Val,
+        I256Val,
+        Int256AddSub,
+        checked
+    );
+    impl_bignum_host_fns!(
+        i256_checked_sub,
+        checked_sub,
+        I256,
+        I256Val,
+        I256Val,
+        Int256AddSub,
+        checked
+    );
+    impl_bignum_host_fns!(
+        i256_checked_mul,
+        checked_mul,
+        I256,
+        I256Val,
+        I256Val,
+        Int256Mul,
+        checked
+    );
+    impl_bignum_host_fns!(
+        i256_checked_pow,
+        checked_pow,
+        I256,
+        I256Val,
+        U32Val,
+        Int256Pow,
+        checked
+    );
 
     // endregion: "int" module functions
     // region: "map" module functions
@@ -1739,51 +1775,7 @@ impl VmCallerEnv for Host {
         vals_pos: U32Val,
         len: U32Val,
     ) -> Result<MapObject, HostError> {
-        // Step 1: extract all key symbols.
-        let MemFnArgs {
-            vm,
-            pos: keys_pos,
-            len,
-        } = self.get_mem_fn_args(keys_pos, len)?;
-        let mut key_syms = Vec::<Symbol>::with_metered_capacity(len as usize, self)?;
-        self.metered_vm_scan_slices_in_linear_memory(
-            vmcaller,
-            &vm,
-            keys_pos,
-            len as usize,
-            |_n, slice| {
-                key_syms.push(Symbol::try_from_val(self, &slice)?);
-                Ok(())
-            },
-        )?;
-
-        // Step 2: extract all val Vals.
-        let vals_pos: u32 = vals_pos.into();
-        Vec::<Val>::charge_bulk_init_cpy(len as u64, self)?;
-        let mut vals: Vec<Val> = vec![Val::VOID.into(); len as usize];
-        // charge for conversion from bytes to `Val`s
-        self.charge_budget(
-            ContractCostType::MemCpy,
-            Some((len as u64).saturating_mul(8)),
-        )?;
-        self.metered_vm_read_vals_from_linear_memory::<8, Val>(
-            vmcaller,
-            &vm,
-            vals_pos,
-            vals.as_mut_slice(),
-            |buf| self.relative_to_absolute(Val::from_payload(u64::from_le_bytes(*buf))),
-        )?;
-        for v in vals.iter() {
-            self.check_val_integrity(*v)?;
-        }
-
-        // Step 3: turn pairs into a map.
-        let pair_iter = key_syms
-            .iter()
-            .map(|s| s.to_val())
-            .zip(vals.iter().cloned());
-        let map = HostMap::from_exact_iter(pair_iter, self)?;
-        self.add_host_object(map)
+        self.map_new_from_linear_memory_impl(vmcaller, keys_pos, vals_pos, len, false)
     }
 
     fn map_unpack_to_linear_memory(
@@ -1794,64 +1786,28 @@ impl VmCallerEnv for Host {
         vals_pos: U32Val,
         len: U32Val,
     ) -> Result<Void, HostError> {
-        let MemFnArgs {
-            vm,
-            pos: keys_pos,
-            len,
-        } = self.get_mem_fn_args(keys_pos, len)?;
-        self.visit_obj(map, |mapobj: &HostMap| {
-            if mapobj.len() != len as usize {
-                return Err(self.err(
-                    ScErrorType::Object,
-                    ScErrorCode::UnexpectedSize,
-                    "differing host map and output slice lengths when unpacking map to linear memory",
-                    &[],
-                ));
-            }
-            // Step 1: check all key symbols.
-            self.metered_vm_scan_slices_in_linear_memory(
-                vmcaller,
-                &vm,
-                keys_pos,
-                len as usize,
-                |n, slice| {
-                    let sym = Symbol::try_from(
-                        mapobj.get_at_index(n, self).map_err(|he|
-                            if he.error.is_type(ScErrorType::Budget) {
-                                he
-                            } else {
-                                self.err(
-                                    ScErrorType::Object,
-                                    ScErrorCode::IndexBounds,
-                                    "vector out of bounds while unpacking map to linear memory",
-                                    &[],
-                                )
-                            }
-                        )?.0
-                    )?;
-                    self.check_symbol_matches(slice, sym)?;
-                    Ok(())
-                },
-            )?;
+        self.map_unpack_to_linear_memory_impl(vmcaller, map, keys_pos, vals_pos, len, false)
+    }
 
-            // Step 2: write all vals.
-            // charges memcpy of converting map entries into bytes
-            self.charge_budget(ContractCostType::MemCpy, Some((len as u64).saturating_mul(8)))?;
-            self.metered_vm_write_vals_to_linear_memory(
-                vmcaller,
-                &vm,
-                vals_pos.into(),
-                mapobj.map.as_slice(),
-                |pair| {
-                    Ok(u64::to_le_bytes(
-                        self.absolute_to_relative(pair.1)?.get_payload(),
-                    ))
-                },
-            )?;
-            Ok(())
-        })?;
+    fn sparse_map_new_from_linear_memory(
+        &self,
+        vmcaller: &mut VmCaller<Host>,
+        keys_pos: U32Val,
+        vals_pos: U32Val,
+        len: U32Val,
+    ) -> Result<MapObject, HostError> {
+        self.map_new_from_linear_memory_impl(vmcaller, keys_pos, vals_pos, len, true)
+    }
 
-        Ok(Val::VOID)
+    fn sparse_map_unpack_to_linear_memory(
+        &self,
+        vmcaller: &mut VmCaller<Host>,
+        map: MapObject,
+        keys_pos: U32Val,
+        vals_pos: U32Val,
+        len: U32Val,
+    ) -> Result<Void, HostError> {
+        self.map_unpack_to_linear_memory_impl(vmcaller, map, keys_pos, vals_pos, len, true)
     }
 
     // endregion: "map" module functions
@@ -2060,12 +2016,13 @@ impl VmCallerEnv for Host {
         let MemFnArgs { vm, pos, len } = self.get_mem_fn_args(vals_pos, len)?;
         Vec::<Val>::charge_bulk_init_cpy(len as u64, self)?;
         let mut vals: Vec<Val> = vec![Val::VOID.to_val(); len as usize];
-        // charge for conversion from bytes to `Val`s
+        // charge for conversion from bytes to `Val`s (1x) and for per-element
+        // relative-to-absolute object handle translation (1x), hence 2 * len
         self.charge_budget(
             ContractCostType::MemCpy,
-            Some((len as u64).saturating_mul(8)),
+            Some((2u64.saturating_mul(len as u64)).saturating_mul(8)),
         )?;
-        self.metered_vm_read_vals_from_linear_memory::<8, Val>(
+        self.metered_vm_read_vals_from_linear_memory(
             vmcaller,
             &vm,
             pos,
@@ -2123,6 +2080,7 @@ impl VmCallerEnv for Host {
         v: Val,
         t: StorageType,
     ) -> Result<Void, HostError> {
+        self.validate_put_contract_data(k, v, t)?;
         match t {
             StorageType::Temporary | StorageType::Persistent => {
                 self.put_contract_data_into_ledger(k, v, t)?
@@ -2200,6 +2158,7 @@ impl VmCallerEnv for Host {
         k: Val,
         t: StorageType,
     ) -> Result<Void, HostError> {
+        self.validate_del_contract_data(k, t)?;
         match t {
             StorageType::Temporary | StorageType::Persistent => {
                 let key = self.storage_key_from_val(k, t.try_into()?)?;
@@ -2315,6 +2274,68 @@ impl VmCallerEnv for Host {
         Ok(Val::VOID)
     }
 
+    // Notes on metering: covered by components
+    fn extend_contract_data_ttl_v2(
+        &self,
+        _vmcaller: &mut VmCaller<Host>,
+        k: Val,
+        t: StorageType,
+        extend_to: U32Val,
+        min_extension: U32Val,
+        max_extension: U32Val,
+    ) -> Result<Void, HostError> {
+        if matches!(t, StorageType::Instance) {
+            return Err(self.err(
+                ScErrorType::Storage,
+                ScErrorCode::InvalidAction,
+                "instance storage should be extended via `extend_contract_instance_and_code_ttl_v2` function only",
+                &[],
+            ))?;
+        }
+        let key = self.storage_key_from_val(k, t.try_into()?)?;
+        self.try_borrow_storage_mut()?.extend_ttl_v2(
+            self,
+            key,
+            extend_to.into(),
+            min_extension.into(),
+            max_extension.into(),
+            Some(k),
+        )?;
+        Ok(Val::VOID)
+    }
+
+    fn extend_contract_instance_and_code_ttl_v2(
+        &self,
+        _vmcaller: &mut VmCaller<Self::VmUserState>,
+        contract: AddressObject,
+        extension_scope: ContractTtlExtension,
+        extend_to: U32Val,
+        min_extension: U32Val,
+        max_extension: U32Val,
+    ) -> Result<Void, Self::Error> {
+        let contract_id = self.contract_id_from_address(contract)?;
+        let key = self.contract_instance_ledger_key(&contract_id)?;
+
+        if extension_scope != ContractTtlExtension::Instance {
+            self.extend_contract_code_ttl_v2(
+                &key,
+                extend_to.into(),
+                min_extension.into(),
+                max_extension.into(),
+            )?;
+        }
+        if extension_scope != ContractTtlExtension::Code {
+            self.extend_contract_instance_ttl_v2(
+                key,
+                extend_to.into(),
+                min_extension.into(),
+                max_extension.into(),
+            )?;
+        }
+
+        Ok(Val::VOID)
+    }
+
     // Notes on metering: covered by the components.
     fn create_contract(
         &self,
@@ -2327,7 +2348,9 @@ impl VmCallerEnv for Host {
         let _invocation_meter_scope = self.maybe_meter_invocation(
             crate::host::invocation_metering::MeteringInvocation::CreateContractEntryPoint,
         );
-        self.create_contract_impl(deployer, wasm_hash, salt, None)
+        let executable =
+            ContractExecutable::Wasm(self.hash_from_bytesobj_input("wasm_hash", wasm_hash)?);
+        self.create_contract_from_obj_inputs(deployer, executable, salt, None)
     }
 
     fn create_contract_with_constructor(
@@ -2342,7 +2365,28 @@ impl VmCallerEnv for Host {
         let _invocation_meter_scope = self.maybe_meter_invocation(
             crate::host::invocation_metering::MeteringInvocation::CreateContractEntryPoint,
         );
-        self.create_contract_impl(deployer, wasm_hash, salt, Some(constructor_args))
+        let executable =
+            ContractExecutable::Wasm(self.hash_from_bytesobj_input("wasm_hash", wasm_hash)?);
+        self.create_contract_from_obj_inputs(deployer, executable, salt, Some(constructor_args))
+    }
+
+    fn create_external_ref_contract(
+        &self,
+        _vmcaller: &mut VmCaller<Host>,
+        deployer: AddressObject,
+        executable_owner: AddressObject,
+        tag: ExecutableTagObject,
+        salt: BytesObject,
+        constructor_args: VecObject,
+    ) -> Result<AddressObject, HostError> {
+        #[cfg(any(test, feature = "testutils"))]
+        let _invocation_meter_scope = self.maybe_meter_invocation(
+            crate::host::invocation_metering::MeteringInvocation::CreateContractEntryPoint,
+        );
+        let executable = ContractExecutable::ExternalRef(
+            self.executable_ref_from_inputs(executable_owner, tag)?,
+        );
+        self.create_contract_from_obj_inputs(deployer, executable, salt, Some(constructor_args))
     }
 
     // Notes on metering: covered by the components.
@@ -2411,20 +2455,20 @@ impl VmCallerEnv for Host {
         hash: BytesObject,
     ) -> Result<Void, HostError> {
         let wasm_hash = self.hash_from_bytesobj_input("wasm_hash", hash)?;
-        if !self.wasm_exists(&wasm_hash)? {
-            return Err(self.err(
-                ScErrorType::Storage,
-                ScErrorCode::MissingValue,
-                "Wasm does not exist",
-                &[hash.to_val()],
-            ));
-        }
-        let curr_contract_id = self.get_current_contract_id_internal()?;
-        let key = self.contract_instance_ledger_key(&curr_contract_id)?;
-        let old_instance = self.retrieve_contract_instance_from_storage(&key)?;
-        let new_executable = ContractExecutable::Wasm(wasm_hash);
-        self.emit_update_contract_event(&old_instance.executable, &new_executable)?;
-        self.store_contract_instance(Some(new_executable), None, curr_contract_id, &key)?;
+        self.verify_wasm_exists(&wasm_hash)?;
+        self.update_current_contract_executable(ContractExecutable::Wasm(wasm_hash))?;
+        Ok(Val::VOID)
+    }
+
+    fn update_current_contract_executable_ref(
+        &self,
+        _vmcaller: &mut VmCaller<Host>,
+        executable_owner: AddressObject,
+        tag: ExecutableTagObject,
+    ) -> Result<Void, HostError> {
+        let external_ref = self.executable_ref_from_inputs(executable_owner, tag)?;
+        self.verify_executable_ref_entry_exists(&external_ref, Some(tag))?;
+        self.update_current_contract_executable(ContractExecutable::ExternalRef(external_ref))?;
         Ok(Val::VOID)
     }
 
@@ -2955,6 +2999,15 @@ impl VmCallerEnv for Host {
         self.add_host_object(ScString(bytes.try_into()?))
     }
 
+    fn create_executable_tag(
+        &self,
+        _vmcaller: &mut VmCaller<Host>,
+        tag_string: StringObject,
+    ) -> Result<ExecutableTagObject, HostError> {
+        let scstr = self.visit_obj(tag_string, |s: &ScString| s.metered_clone(self))?;
+        self.add_host_object(ExecutableTag(scstr))
+    }
+
     // endregion: "buf" module functions
     // region: "crypto" module functions
 
@@ -3027,7 +3080,7 @@ impl VmCallerEnv for Host {
         _vmcaller: &mut VmCaller<Host>,
         pt: BytesObject,
     ) -> Result<Bool, HostError> {
-        let pt = self.g1_affine_deserialize_from_bytesobj(pt, false)?;
+        let pt = self.g1_affine_deserialize_from_bytesobj(pt, PointValidationMode::CheckOnCurve)?;
         self.check_point_is_in_subgroup(&pt, &ContractCostType::Bls12381G1CheckPointInSubgroup)
             .map(|b| Bool::from(b))
     }
@@ -3038,8 +3091,8 @@ impl VmCallerEnv for Host {
         p0: BytesObject,
         p1: BytesObject,
     ) -> Result<BytesObject, HostError> {
-        let p0 = self.g1_affine_deserialize_from_bytesobj(p0, false)?;
-        let p1 = self.g1_affine_deserialize_from_bytesobj(p1, false)?;
+        let p0 = self.g1_affine_deserialize_from_bytesobj(p0, PointValidationMode::CheckOnCurve)?;
+        let p1 = self.g1_affine_deserialize_from_bytesobj(p1, PointValidationMode::CheckOnCurve)?;
         let res = self.g1_add_internal(p0, p1)?;
         self.g1_projective_serialize_uncompressed(res)
     }
@@ -3050,7 +3103,10 @@ impl VmCallerEnv for Host {
         p0: BytesObject,
         scalar: U256Val,
     ) -> Result<BytesObject, HostError> {
-        let p0 = self.g1_affine_deserialize_from_bytesobj(p0, true)?;
+        let p0 = self.g1_affine_deserialize_from_bytesobj(
+            p0,
+            PointValidationMode::CheckOnCurveAndInSubgroup,
+        )?;
         let scalar = self.fr_from_u256val(scalar)?;
         let res = self.g1_mul_internal(p0, scalar)?;
         self.g1_projective_serialize_uncompressed(res)
@@ -3101,7 +3157,7 @@ impl VmCallerEnv for Host {
         _vmcaller: &mut VmCaller<Host>,
         pt: BytesObject,
     ) -> Result<Bool, HostError> {
-        let pt = self.g2_affine_deserialize_from_bytesobj(pt, false)?;
+        let pt = self.g2_affine_deserialize_from_bytesobj(pt, PointValidationMode::CheckOnCurve)?;
         self.check_point_is_in_subgroup(&pt, &ContractCostType::Bls12381G2CheckPointInSubgroup)
             .map(|b| Bool::from(b))
     }
@@ -3112,8 +3168,8 @@ impl VmCallerEnv for Host {
         p0: BytesObject,
         p1: BytesObject,
     ) -> Result<BytesObject, HostError> {
-        let p0 = self.g2_affine_deserialize_from_bytesobj(p0, false)?;
-        let p1 = self.g2_affine_deserialize_from_bytesobj(p1, false)?;
+        let p0 = self.g2_affine_deserialize_from_bytesobj(p0, PointValidationMode::CheckOnCurve)?;
+        let p1 = self.g2_affine_deserialize_from_bytesobj(p1, PointValidationMode::CheckOnCurve)?;
         let res = self.g2_add_internal(p0, p1)?;
         self.g2_projective_serialize_uncompressed(res)
     }
@@ -3124,7 +3180,10 @@ impl VmCallerEnv for Host {
         p0: BytesObject,
         scalar_le_bytes: U256Val,
     ) -> Result<BytesObject, HostError> {
-        let p0 = self.g2_affine_deserialize_from_bytesobj(p0, true)?;
+        let p0 = self.g2_affine_deserialize_from_bytesobj(
+            p0,
+            PointValidationMode::CheckOnCurveAndInSubgroup,
+        )?;
         let scalar = self.fr_from_u256val(scalar_le_bytes)?;
         let res = self.g2_mul_internal(p0, scalar)?;
         self.g2_projective_serialize_uncompressed(res)
@@ -3224,8 +3283,8 @@ impl VmCallerEnv for Host {
         p0: BytesObject,
         p1: BytesObject,
     ) -> Result<BytesObject, HostError> {
-        let p0 = self.bn254_g1_affine_deserialize(p0)?;
-        let p1 = self.bn254_g1_affine_deserialize(p1)?;
+        let p0 = self.bn254_g1_affine_deserialize(p0, PointValidationMode::CheckOnCurve)?;
+        let p1 = self.bn254_g1_affine_deserialize(p1, PointValidationMode::CheckOnCurve)?;
         let res = self.bn254_g1_add_internal(p0, p1)?;
         self.bn254_g1_projective_serialize_uncompressed(res)
     }
@@ -3236,7 +3295,7 @@ impl VmCallerEnv for Host {
         p0: BytesObject,
         scalar: U256Val,
     ) -> Result<BytesObject, HostError> {
-        let p0 = self.bn254_g1_affine_deserialize(p0)?;
+        let p0 = self.bn254_g1_affine_deserialize(p0, PointValidationMode::CheckOnCurve)?;
         let scalar = self.bn254_fr_from_u256val(scalar)?;
         let res = self.bn254_g1_mul_internal(p0, scalar)?;
         self.bn254_g1_projective_serialize_uncompressed(res)
@@ -3262,6 +3321,75 @@ impl VmCallerEnv for Host {
         let vp2 = self.bn254_checked_g2_vec_from_vecobj(vp2)?;
         let output = self.bn254_pairing_internal(&vp1, &vp2)?;
         self.bn254_check_pairing_output(&output)
+    }
+
+    impl_bn254_fr_arith_host_fns!(bn254_fr_add, bn254_fr_add_internal);
+    impl_bn254_fr_arith_host_fns!(bn254_fr_sub, bn254_fr_sub_internal);
+    impl_bn254_fr_arith_host_fns!(bn254_fr_mul, bn254_fr_mul_internal);
+
+    fn bn254_fr_pow(
+        &self,
+        _vmcaller: &mut VmCaller<Self::VmUserState>,
+        lhs: U256Val,
+        rhs: U64Val,
+    ) -> Result<U256Val, Self::Error> {
+        let lhs = self.bn254_fr_from_u256val(lhs)?;
+        let rhs = rhs.try_into_val(self)?;
+        let res = self.bn254_fr_pow_internal(&lhs, &rhs)?;
+        self.bn254_fr_to_u256val(res)
+    }
+
+    fn bn254_fr_inv(
+        &self,
+        _vmcaller: &mut VmCaller<Self::VmUserState>,
+        lhs: U256Val,
+    ) -> Result<U256Val, Self::Error> {
+        let lhs = self.bn254_fr_from_u256val(lhs)?;
+        let res = self.bn254_fr_inv_internal(&lhs)?;
+        self.bn254_fr_to_u256val(res)
+    }
+
+    fn bls12_381_g1_is_on_curve(
+        &self,
+        _vmcaller: &mut VmCaller<Host>,
+        point: BytesObject,
+    ) -> Result<Bool, HostError> {
+        let pt = self.g1_affine_deserialize_from_bytesobj(point, PointValidationMode::NoCheck)?;
+        self.check_point_is_on_curve(&pt, &ContractCostType::Bls12381G1CheckPointOnCurve)
+            .map(|b| Bool::from(b))
+    }
+
+    fn bls12_381_g2_is_on_curve(
+        &self,
+        _vmcaller: &mut VmCaller<Host>,
+        point: BytesObject,
+    ) -> Result<Bool, HostError> {
+        let pt = self.g2_affine_deserialize_from_bytesobj(point, PointValidationMode::NoCheck)?;
+        self.check_point_is_on_curve(&pt, &ContractCostType::Bls12381G2CheckPointOnCurve)
+            .map(|b| Bool::from(b))
+    }
+
+    fn bn254_g1_is_on_curve(
+        &self,
+        _vmcaller: &mut VmCaller<Host>,
+        point: BytesObject,
+    ) -> Result<Bool, HostError> {
+        let pt = self.bn254_g1_affine_deserialize(point, PointValidationMode::NoCheck)?;
+        self.bn254_check_point_is_on_curve(&pt, &ContractCostType::Bn254G1CheckPointOnCurve)
+            .map(|b| Bool::from(b))
+    }
+
+    fn bn254_g1_msm(
+        &self,
+        _vmcaller: &mut VmCaller<Host>,
+        vp: VecObject,
+        vs: VecObject,
+    ) -> Result<BytesObject, HostError> {
+        let points = self.bn254_checked_g1_vec_from_vecobj(vp)?;
+        let scalars = self.bn254_fr_vec_from_vecobj(vs)?;
+        let res =
+            self.msm_internal(&points, &scalars, &ContractCostType::Bn254G1Msm, "BN254 G1")?;
+        self.bn254_g1_projective_serialize_uncompressed(res)
     }
 
     fn poseidon_permutation(
@@ -3364,6 +3492,48 @@ impl VmCallerEnv for Host {
         }
     }
 
+    fn verify_sig_ml_dsa_44(
+        &self,
+        _vmcaller: &mut VmCaller<Host>,
+        public_key: BytesObject,
+        msg: BytesObject,
+        signature: BytesObject,
+        context: BytesObject,
+    ) -> Result<Void, HostError> {
+        self.ml_dsa_verify_sig_with_context::<ml_dsa::MlDsa44>(
+            public_key, msg, signature, context,
+        )?;
+        Ok(().into())
+    }
+
+    fn verify_sig_ml_dsa_65(
+        &self,
+        _vmcaller: &mut VmCaller<Host>,
+        public_key: BytesObject,
+        msg: BytesObject,
+        signature: BytesObject,
+        context: BytesObject,
+    ) -> Result<Void, HostError> {
+        self.ml_dsa_verify_sig_with_context::<ml_dsa::MlDsa65>(
+            public_key, msg, signature, context,
+        )?;
+        Ok(().into())
+    }
+
+    fn verify_sig_ml_dsa_87(
+        &self,
+        _vmcaller: &mut VmCaller<Host>,
+        public_key: BytesObject,
+        msg: BytesObject,
+        signature: BytesObject,
+        context: BytesObject,
+    ) -> Result<Void, HostError> {
+        self.ml_dsa_verify_sig_with_context::<ml_dsa::MlDsa87>(
+            public_key, msg, signature, context,
+        )?;
+        Ok(().into())
+    }
+
     // endregion: "crypto" module functions
     // region: "test" module functions
 
@@ -3423,6 +3593,27 @@ impl VmCallerEnv for Host {
             .into())
     }
 
+    fn delegate_account_auth(
+        &self,
+        _vmcaller: &mut VmCaller<Self::VmUserState>,
+        address: AddressObject,
+    ) -> Result<Void, Self::Error> {
+        self.ensure_check_auth_frame("delegate_account_auth")?;
+        Ok(self
+            .try_borrow_authorization_manager()?
+            .delegate_account_auth(self, address)?
+            .into())
+    }
+
+    fn get_delegated_signers_for_current_auth_check(
+        &self,
+        _vmcaller: &mut VmCaller<Self::VmUserState>,
+    ) -> Result<VecObject, Self::Error> {
+        self.ensure_check_auth_frame("get_delegated_signers_for_current_auth_check")?;
+        self.try_borrow_authorization_manager()?
+            .get_delegated_signers_for_current_auth_check(self)
+    }
+
     fn authorize_as_curr_contract(
         &self,
         _vmcaller: &mut VmCaller<Self::VmUserState>,
@@ -3440,34 +3631,35 @@ impl VmCallerEnv for Host {
         address: AddressObject,
     ) -> Result<StringObject, Self::Error> {
         let strkey = self.visit_obj(address, |addr: &ScAddress| {
-            // Approximate the strkey encoding cost with two vector allocations:
-            // one for the payload size (32-byte key/hash + 3 bytes for
-            // version/checksum) and  another one for the base32 encoding of
-            // the payload.
-            const PAYLOAD_LEN: u64 = 32 + 3;
-            Vec::<u8>::charge_bulk_init_cpy(PAYLOAD_LEN + (PAYLOAD_LEN * 8).div_ceil(5), self)?;
-            let strkey = match addr {
-                ScAddress::Account(acc_id) => {
-                    let AccountId(PublicKey::PublicKeyTypeEd25519(Uint256(ed25519))) = acc_id;
-                    let strkey = stellar_strkey::Strkey::PublicKeyEd25519(
-                        stellar_strkey::ed25519::PublicKey(ed25519.metered_clone(self)?),
-                    );
-                    strkey
-                }
-                ScAddress::Contract(ContractId(Hash(h))) => stellar_strkey::Strkey::Contract(
-                    stellar_strkey::Contract(h.metered_clone(self)?),
-                ),
-                _ => {
-                    return Err(self.err(
-                        ScErrorType::Object,
-                        ScErrorCode::InternalError,
-                        "Unexpected ScAddress type",
-                        &[address.into()],
-                    ))
-                }
-            };
-            Ok(strkey.to_string())
+            self.non_muxed_sc_address_to_strkey(addr)
         })?;
+        self.add_host_object(ScString(strkey.try_into()?))
+    }
+
+    fn muxed_address_to_strkey(
+        &self,
+        _vmcaller: &mut VmCaller<Self::VmUserState>,
+        address: Val,
+    ) -> Result<StringObject, Self::Error> {
+        let address_obj = Object::try_from(address).map_err(|_| {
+            self.err(
+                ScErrorType::Value,
+                ScErrorCode::UnexpectedType,
+                "address is not an object",
+                &[address],
+            )
+        })?;
+        let strkey =
+            self.visit_obj_untyped(address_obj, |addr_obj: &HostObject| match addr_obj {
+                HostObject::Address(addr) => self.non_muxed_sc_address_to_strkey(addr),
+                HostObject::MuxedAddress(muxed_addr) => self.muxed_sc_address_to_strkey(muxed_addr),
+                _ => Err(self.err(
+                    ScErrorType::Value,
+                    ScErrorCode::UnexpectedType,
+                    "value is not an AddressObject or MuxedAddressObject",
+                    &[address],
+                )),
+            })?;
         self.add_host_object(ScString(strkey.try_into()?))
     }
 
@@ -3476,70 +3668,22 @@ impl VmCallerEnv for Host {
         _vmcaller: &mut VmCaller<Self::VmUserState>,
         strkey_obj: Val,
     ) -> Result<AddressObject, Self::Error> {
-        let strkey_obj = Object::try_from(strkey_obj).map_err(|_| {
-            self.err(
-                ScErrorType::Value,
-                ScErrorCode::UnexpectedType,
-                "strkey is not an object",
-                &[strkey_obj],
-            )
-        })?;
-        let sc_addr = self.visit_obj_untyped(strkey_obj, |key_obj: &HostObject| {
-            let key = match key_obj {
-                HostObject::Bytes(b) => b.as_slice(),
-                HostObject::String(s) => s.as_slice(),
-                _ => {
-                    return Err(self.err(
-                        ScErrorType::Value,
-                        ScErrorCode::UnexpectedType,
-                        "strkey is not a string or bytes object",
-                        &[strkey_obj.to_val()],
-                    ));
-                }
-            };
-            const PAYLOAD_LEN: u64 = 32 + 3;
-            let expected_key_len = (PAYLOAD_LEN * 8).div_ceil(5);
-            if expected_key_len != key.len() as u64 {
-                return Err(self.err(
-                    ScErrorType::Value,
-                    ScErrorCode::InvalidInput,
-                    "unexpected strkey length",
-                    &[strkey_obj.to_val()],
-                ));
-            }
-            // Charge for the key copy to string.
-            Vec::<u8>::charge_bulk_init_cpy(key.len() as u64, self)?;
-            let key_str = String::from_utf8_lossy(key);
-            // Approximate the decoding cost as two vector allocations for the
-            // expected payload length (the strkey library does one extra copy).
-            Vec::<u8>::charge_bulk_init_cpy(PAYLOAD_LEN + PAYLOAD_LEN, self)?;
-            let strkey = stellar_strkey::Strkey::from_string(&key_str).map_err(|_| {
-                self.err(
-                    ScErrorType::Value,
-                    ScErrorCode::InvalidInput,
-                    "couldn't process the string as strkey",
-                    &[strkey_obj.to_val()],
-                )
-            })?;
-            match strkey {
-                stellar_strkey::Strkey::PublicKeyEd25519(pk) => Ok(ScAddress::Account(AccountId(
-                    PublicKey::PublicKeyTypeEd25519(Uint256(pk.0)),
-                ))),
-
-                stellar_strkey::Strkey::Contract(c) => {
-                    Ok(ScAddress::Contract(ContractId(Hash(c.0))))
-                }
-                _ => {
-                    return Err(self.err(
-                        ScErrorType::Value,
-                        ScErrorCode::InvalidInput,
-                        "incorrect strkey type",
-                        &[strkey_obj.to_val()],
-                    ));
-                }
-            }
-        })?;
+        let sc_addr = self.strkey_to_scaddress(strkey_obj, false)?;
         self.add_host_object(sc_addr)
+    }
+
+    fn strkey_to_muxed_address(
+        &self,
+        _vmcaller: &mut VmCaller<Self::VmUserState>,
+        strkey_obj: Val,
+    ) -> Result<Val, Self::Error> {
+        let sc_addr = self.strkey_to_scaddress(strkey_obj, true)?;
+        match &sc_addr {
+            ScAddress::MuxedAccount(_) | ScAddress::MuxedContract(_) => {
+                Ok(self.add_host_object(MuxedScAddress(sc_addr))?.to_val())
+            }
+            _ => Ok(self.add_host_object(sc_addr)?.to_val()),
+        }
     }
 
     fn get_address_from_muxed_address(
@@ -3554,6 +3698,9 @@ impl VmCallerEnv for Host {
                 )));
                 Ok(address)
             }
+            ScAddress::MuxedContract(muxed_contract) => Ok(ScAddress::Contract(
+                muxed_contract.contract_id.metered_clone(self)?,
+            )),
             _ => Err(self.err(
                 ScErrorType::Object,
                 ScErrorCode::InternalError,
@@ -3571,6 +3718,7 @@ impl VmCallerEnv for Host {
     ) -> Result<U64Val, Self::Error> {
         let mux_id = self.visit_obj(muxed_address, |addr: &MuxedScAddress| match &addr.0 {
             ScAddress::MuxedAccount(muxed_account) => Ok(muxed_account.id),
+            ScAddress::MuxedContract(muxed_contract) => Ok(muxed_contract.id),
             _ => Err(self.err(
                 ScErrorType::Object,
                 ScErrorCode::InternalError,
@@ -3704,19 +3852,31 @@ impl Host {
 
 #[cfg(any(test, feature = "testutils"))]
 impl Host {
-    /// Sets a hook to track top-level contract invocations.
-    /// The hook triggers right before the top-level contract invocation
-    /// starts and right after it ends.
-    /// 'Top-level contract invocation' happens when the host creates
-    /// the first context frame that belongs to a contract, which includes
-    /// both direct host function calls (`call`/`try_call`), and test
-    /// utilities such as `with_test_contract_frame` or
+    /// Sets a hook to track top-level invocations.
+    /// The hook triggers right before the top-level invocation
+    /// starts and right after it ends. 'Top-level invocation' happens
+    /// when the host starts the first frame within an outer invocation.
+    /// This includes both direct host function calls (`call`/`try_call`),
+    /// and test utilities such as `with_test_contract_frame` or
     /// `call_account_contract_check_auth`.
+    #[deprecated(note = "replaced by set_invocation_hook")]
     pub fn set_top_contract_invocation_hook(
         &self,
-        hook: Option<ContractInvocationHook>,
+        hook: Option<InvocationHook>,
     ) -> Result<(), HostError> {
-        *self.try_borrow_top_contract_invocation_hook_mut()? = hook;
+        *self.try_borrow_invocation_hook_mut()? = hook;
+        Ok(())
+    }
+
+    /// Sets a hook to track top-level invocations.
+    /// The hook triggers right before the top-level invocation
+    /// starts and right after it ends. 'Top-level invocation' happens
+    /// when the host starts the first frame within an outer invocation.
+    /// This includes both direct host function calls (`call`/`try_call`),
+    /// and test utilities such as `with_test_contract_frame` or
+    /// `call_account_contract_check_auth`.
+    pub fn set_invocation_hook(&self, hook: Option<InvocationHook>) -> Result<(), HostError> {
+        *self.try_borrow_invocation_hook_mut()? = hook;
         Ok(())
     }
 
@@ -3765,6 +3925,21 @@ impl Host {
             .executable
         {
             ContractExecutable::Wasm(wasm_hash) => {
+                let key = self.contract_code_ledger_key(&wasm_hash)?;
+                let (_, live_until) = self
+                    .try_borrow_storage_mut()?
+                    .get_with_live_until_ledger(&key, self, None)?;
+                live_until.ok_or_else(|| {
+                    self.err(
+                        ScErrorType::Storage,
+                        ScErrorCode::InternalError,
+                        "unexpected contract code without TTL for a contract",
+                        &[contract.into()],
+                    )
+                })
+            }
+            ContractExecutable::ExternalRef(external_ref) => {
+                let wasm_hash = self.resolve_external_ref_wasm_hash(&external_ref)?;
                 let key = self.contract_code_ledger_key(&wasm_hash)?;
                 let (_, live_until) = self
                     .try_borrow_storage_mut()?

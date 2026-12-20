@@ -2,23 +2,23 @@
 use crate::{Entry, Snapshot};
 use anyhow::{anyhow, bail, Context, Result};
 use sha2::{Digest, Sha256};
-use stellar_xdr::curr::*;
+use stellar_xdr::*;
 
 pub fn network_id(passphrase: &str) -> [u8; 32] {
     Sha256::digest(passphrase.as_bytes()).into()
 }
 
-fn contract_address(c: &str) -> Result<ScAddress> {
+pub fn contract_address(c: &str) -> Result<ScAddress> {
     let id = stellar_strkey::Contract::from_string(c).map_err(|e| anyhow!("{c}: {e}"))?;
     Ok(ScAddress::Contract(ContractId(Hash(id.0))))
 }
 
-fn account_address(a: &str) -> Result<ScAddress> {
+pub fn account_address(a: &str) -> Result<ScAddress> {
     let k = stellar_strkey::ed25519::PublicKey::from_string(a).map_err(|e| anyhow!("{a}: {e}"))?;
     Ok(ScAddress::Account(AccountId(PublicKey::PublicKeyTypeEd25519(Uint256(k.0)))))
 }
 
-fn any_address(a: &str) -> Result<ScAddress> {
+pub fn any_address(a: &str) -> Result<ScAddress> {
     if a.starts_with('C') { contract_address(a) } else { account_address(a) }
 }
 
@@ -96,6 +96,17 @@ fn rpc(url: &str, keys: &[LedgerKey]) -> Result<(u32, Vec<Raw>)> {
     Ok((latest, out))
 }
 
+fn latest_ledger_info(url: &str) -> Result<(u32, u64)> {
+    let r: serde_json::Value = ureq::post(url)
+        .send_json(serde_json::json!({"jsonrpc":"2.0","id":1,"method":"getLatestLedger"}))?
+        .into_json()?;
+    let r = &r["result"];
+    Ok((
+        r["protocolVersion"].as_u64().context("protocolVersion")? as u32,
+        r["closeTime"].as_str().context("closeTime")?.parse()?,
+    ))
+}
+
 /// Fetch `keys`, plus the wasm code of every contract instance among them.
 pub fn fetch(rpc_url: &str, passphrase: &str, keys: Vec<LedgerKey>) -> Result<Snapshot> {
     let (latest, mut raws) = rpc(rpc_url, &keys)?;
@@ -123,5 +134,6 @@ pub fn fetch(rpc_url: &str, passphrase: &str, keys: Vec<LedgerKey>) -> Result<Sn
             live_until: r.live_until,
         }))
         .collect::<Result<Vec<_>>>()?;
-    Ok(Snapshot { network_id: network_id(passphrase), ledger_seq: latest, entries })
+    let (protocol_version, close_time) = latest_ledger_info(rpc_url)?;
+    Ok(Snapshot { network_id: network_id(passphrase), ledger_seq: latest, protocol_version, close_time, entries })
 }

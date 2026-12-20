@@ -1,0 +1,23 @@
+[package]
+name = "replay"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+snapshot = { path = "../../crates/snapshot", default-features = false }
+soroban-env-host = { version = "=30.0.1", default-features = false, features = ["recording_mode"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+hex = { version = "0.4", features = ["serde"] }
+
+# Only the host-side tools build call files.
+stellar-strkey = { version = "0.0.13", optional = true }
+serde_json = { version = "1", optional = true }
+
+[features]
+callfile = ["dep:stellar-strkey", "dep:serde_json"]
+
+[dev-dependencies]
+serde_json = "1"
+stellar-xdr = { version = "=30.0.0", features = ["std"] }

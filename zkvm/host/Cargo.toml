@@ -7,12 +7,13 @@ publish = false
 
 [dependencies]
 methods = { path = "../methods" }
-shared = { path = "../shared" }
+replay = { path = "../replay", features = ["callfile"] }
+snapshot = { path = "../../crates/snapshot", default-features = false }
+risc0-zkvm = { workspace = true, features = ["client"] }
 sha2 = "0.10"
 hex = "0.4"
 serde_json = "1"
-risc0-zkvm = { workspace = true, features = ["client"] }
-soroban-env-host = { version = "=25.2.2", features = ["testutils"] }
+stellar-xdr = { version = "=30.0.0", features = ["std"] }
 
 [features]
 # Real proving. Needs Linux x86_64 (Groth16) or Metal/CUDA; see docker/prove.sh.

@@ -1,25 +1,40 @@
+use crate::{
+    builtin_contracts::{
+        account_contract::ContractAuthorizationContext,
+        base_types::{Address, Vec as ContractVec},
+        invoker_contract_auth::{
+            invoker_contract_auth_to_authorized_invocation, InvokerContractAuthEntry,
+            SubContractInvocation,
+        },
+        testutils::{
+            create_account, generate_signing_key, sign_payload_for_account,
+            signing_key_to_account_id,
+        },
+    },
+    xdr::{
+        AccountId, ContractDataDurability, ContractId, Hash, HashIdPreimage,
+        HashIdPreimageSorobanAuthorization, InvokeContractArgs, PublicKey, ScAddress, ScBytes,
+        ScErrorCode, ScErrorType, ScNonceKey, ScSymbol, ScVal, SorobanAddressCredentials,
+        SorobanAuthorizationEntry, SorobanAuthorizedFunction, SorobanAuthorizedInvocation,
+        SorobanCredentials, Uint256, VecM,
+    },
+    HostError, TryFromVal, DEFAULT_HOST_DEPTH_LIMIT,
+};
 use ed25519_dalek::SigningKey;
 use expect_test::expect;
 use rand::Rng;
 use soroban_builtin_sdk_macros::contracttype;
-use soroban_env_common::xdr::{
-    AccountId, ContractDataDurability, HashIdPreimage, HashIdPreimageSorobanAuthorization,
-    InvokeContractArgs, PublicKey, ScAddress, ScBytes, ScErrorCode, ScErrorType, ScNonceKey,
-    ScSymbol, ScVal, SorobanAddressCredentials, SorobanAuthorizationEntry,
-    SorobanAuthorizedFunction, SorobanAuthorizedInvocation, SorobanCredentials, Uint256, VecM,
-};
 use soroban_test_wasms::{
     AUTH_TEST_CONTRACT, CHECK_AUTH_INSTANCE_STORAGE_TEST_CONTRACT,
     CONDITIONAL_ACCOUNT_TEST_CONTRACT, DELEGATED_ACCOUNT_TEST_CONTRACT,
 };
 
 use crate::auth::RecordedAuthPayload;
-use crate::builtin_contracts::base_types::Address;
-use crate::builtin_contracts::testutils::{
-    create_account, generate_signing_key, sign_payload_for_account, signing_key_to_account_id,
-};
 use crate::{Host, LedgerInfo};
-use soroban_env_common::{AddressObject, Env, Symbol, SymbolStr, TryFromVal, TryIntoVal};
+use soroban_env_common::{
+    xdr::HashIdPreimageSorobanAuthorizationWithAddress, AddressObject, Env, Symbol, SymbolStr,
+    TryIntoVal,
+};
 
 use crate::builtin_contracts::base_types::Vec as HostVec;
 
@@ -133,7 +148,7 @@ impl AuthTest {
             create_account(
                 &host,
                 &signing_key_to_account_id(signing_key),
-                vec![(&signing_key, 1)],
+                &[(&signing_key, 1)],
                 100_000_000,
                 1,
                 [1, 0, 0, 0],
@@ -232,6 +247,8 @@ impl AuthTest {
         let mut contract_auth = vec![];
         self.last_nonces.clear();
         for address_id in 0..self.keys.len() {
+            let use_address_v2_credentials = address_id % 2 == 0;
+
             let sc_address = self.key_to_sc_address(&self.keys[address_id]);
             let mut curr_nonces = vec![];
             for sign_root in &sign_payloads[address_id] {
@@ -241,7 +258,22 @@ impl AuthTest {
                     .unwrap();
                 curr_nonces.push(nonce);
                 let root_invocation = self.convert_sign_node(sign_root);
-                let payload_preimage =
+                let payload_preimage = if use_address_v2_credentials {
+                    HashIdPreimage::SorobanAuthorizationWithAddress(
+                        HashIdPreimageSorobanAuthorizationWithAddress {
+                            address: sc_address.clone(),
+                            network_id: self
+                                .host
+                                .with_ledger_info(|li: &LedgerInfo| Ok(li.network_id))
+                                .unwrap()
+                                .try_into()
+                                .unwrap(),
+                            invocation: root_invocation.clone(),
+                            nonce,
+                            signature_expiration_ledger: 1000,
+                        },
+                    )
+                } else {
                     HashIdPreimage::SorobanAuthorization(HashIdPreimageSorobanAuthorization {
                         network_id: self
                             .host
@@ -252,24 +284,30 @@ impl AuthTest {
                         invocation: root_invocation.clone(),
                         nonce,
                         signature_expiration_ledger: 1000,
-                    });
+                    })
+                };
                 let payload = self.host.metered_hash_xdr(&payload_preimage).unwrap();
                 let signature_args = test_vec![
                     &self.host,
                     sign_payload_for_account(&self.host, &self.keys[address_id], &payload)
                 ];
+                let credentials = SorobanAddressCredentials {
+                    address: sc_address.clone(),
+                    nonce,
+                    signature: ScVal::Vec(Some(
+                        self.host
+                            .vecobject_to_scval_vec(signature_args.into())
+                            .unwrap()
+                            .into(),
+                    )),
+                    signature_expiration_ledger: 1000,
+                };
                 contract_auth.push(SorobanAuthorizationEntry {
-                    credentials: SorobanCredentials::Address(SorobanAddressCredentials {
-                        address: sc_address.clone(),
-                        nonce,
-                        signature: ScVal::Vec(Some(
-                            self.host
-                                .vecobject_to_scval_vec(signature_args.into())
-                                .unwrap()
-                                .into(),
-                        )),
-                        signature_expiration_ledger: 1000,
-                    }),
+                    credentials: if use_address_v2_credentials {
+                        SorobanCredentials::AddressV2(credentials)
+                    } else {
+                        SorobanCredentials::Address(credentials)
+                    },
                     root_invocation,
                 });
             }
@@ -976,8 +1014,8 @@ fn test_two_authorized_trees() {
                 ),
             ),
             resources: SubInvocationResources {
-                instructions: 3534535,
-                mem_bytes: 8481766,
+                instructions: 4202155,
+                mem_bytes: 4059459,
                 disk_read_entries: 1,
                 memory_read_entries: 8,
                 write_entries: 2,
@@ -1002,8 +1040,8 @@ fn test_two_authorized_trees() {
                         ),
                     ),
                     resources: SubInvocationResources {
-                        instructions: 1573320,
-                        mem_bytes: 3636258,
+                        instructions: 1909347,
+                        mem_bytes: 2537133,
                         disk_read_entries: 1,
                         memory_read_entries: 4,
                         write_entries: 1,
@@ -1028,8 +1066,8 @@ fn test_two_authorized_trees() {
                                 ),
                             ),
                             resources: SubInvocationResources {
-                                instructions: 362050,
-                                mem_bytes: 1208266,
+                                instructions: 357060,
+                                mem_bytes: 1212369,
                                 disk_read_entries: 0,
                                 memory_read_entries: 1,
                                 write_entries: 0,
@@ -1055,8 +1093,8 @@ fn test_two_authorized_trees() {
                                 ),
                             ),
                             resources: SubInvocationResources {
-                                instructions: 361465,
-                                mem_bytes: 1208291,
+                                instructions: 356729,
+                                mem_bytes: 98858,
                                 disk_read_entries: 0,
                                 memory_read_entries: 1,
                                 write_entries: 0,
@@ -1084,8 +1122,8 @@ fn test_two_authorized_trees() {
                         ),
                     ),
                     resources: SubInvocationResources {
-                        instructions: 1574840,
-                        mem_bytes: 3636425,
+                        instructions: 1910479,
+                        mem_bytes: 309636,
                         disk_read_entries: 0,
                         memory_read_entries: 2,
                         write_entries: 1,
@@ -1110,8 +1148,8 @@ fn test_two_authorized_trees() {
                                 ),
                             ),
                             resources: SubInvocationResources {
-                                instructions: 363603,
-                                mem_bytes: 1208409,
+                                instructions: 358249,
+                                mem_bytes: 210901,
                                 disk_read_entries: 0,
                                 memory_read_entries: 1,
                                 write_entries: 0,
@@ -1137,8 +1175,8 @@ fn test_two_authorized_trees() {
                                 ),
                             ),
                             resources: SubInvocationResources {
-                                instructions: 361801,
-                                mem_bytes: 1208168,
+                                instructions: 356651,
+                                mem_bytes: 98735,
                                 disk_read_entries: 0,
                                 memory_read_entries: 0,
                                 write_entries: 0,
@@ -2197,6 +2235,45 @@ fn test_invoker_subcontract_auth_without_subcontract_calls() {
 }
 
 #[test]
+fn test_invoker_auth_depth_limit() {
+    let host = Host::test_host();
+    let sc_addr = ScAddress::Contract(ContractId(Hash([0u8; 32])));
+    let addr_obj = host.add_host_object(sc_addr).unwrap();
+    let addr = Address::try_from_val(&host, &addr_obj).unwrap();
+    let fn_name = Symbol::try_from_small_str("f").unwrap();
+    let args = ContractVec::new(&host).unwrap();
+
+    let context = ContractAuthorizationContext {
+        contract: addr,
+        fn_name,
+        args,
+    };
+
+    let leaf = InvokerContractAuthEntry::Contract(SubContractInvocation {
+        context: context.clone(),
+        sub_invocations: ContractVec::new(&host).unwrap(),
+    });
+    let mut tree_val = leaf.try_into_val(&host).unwrap();
+
+    for _ in 0..DEFAULT_HOST_DEPTH_LIMIT + 1 {
+        let mut subs: ContractVec = ContractVec::new(&host).unwrap();
+        subs.push(&tree_val).unwrap();
+        let entry = InvokerContractAuthEntry::Contract(SubContractInvocation {
+            context: context.clone(),
+            sub_invocations: subs,
+        });
+        tree_val = entry.try_into_val(&host).unwrap();
+    }
+    let sc_addr = ScAddress::Contract(ContractId(Hash([0u8; 32])));
+
+    let result = invoker_contract_auth_to_authorized_invocation(&host, &sc_addr, tree_val);
+    assert!(HostError::result_matches_err(
+        result,
+        (ScErrorType::Context, ScErrorCode::ExceededLimit)
+    ));
+}
+
+#[test]
 fn test_require_auth_within_check_auth() {
     let test = AuthTest::setup_with_contract(1, 2, DELEGATED_ACCOUNT_TEST_CONTRACT);
     let auth_contract: Address = test
@@ -2419,8 +2496,8 @@ fn test_require_auth_within_check_auth() {
                 ),
             ),
             resources: SubInvocationResources {
-                instructions: 1433206,
-                mem_bytes: 3621468,
+                instructions: 1756601,
+                mem_bytes: 3628837,
                 disk_read_entries: 1,
                 memory_read_entries: 10,
                 write_entries: 3,
@@ -2445,8 +2522,8 @@ fn test_require_auth_within_check_auth() {
                         ),
                     ),
                     resources: SubInvocationResources {
-                        instructions: 1049588,
-                        mem_bytes: 2405669,
+                        instructions: 1378238,
+                        mem_bytes: 2411381,
                         disk_read_entries: 1,
                         memory_read_entries: 7,
                         write_entries: 2,
@@ -2471,8 +2548,8 @@ fn test_require_auth_within_check_auth() {
                                 ),
                             ),
                             resources: SubInvocationResources {
-                                instructions: 733141,
-                                mem_bytes: 1202616,
+                                instructions: 1066533,
+                                mem_bytes: 1206994,
                                 disk_read_entries: 1,
                                 memory_read_entries: 3,
                                 write_entries: 1,

@@ -9,8 +9,11 @@
 
 use std::rc::Rc;
 
+use soroban_env_common::Compare;
+
 use crate::budget::AsBudget;
-use crate::host::metered_clone::{MeteredClone, MeteredIterator};
+use crate::host::ledger_entry::{ledger_entry_to_ledger_key, LazyLedgerEntry};
+use crate::host::metered_clone::{MeteredAlloc, MeteredClone, MeteredIterator};
 use crate::{
     budget::Budget,
     host::metered_map::MeteredOrdMap,
@@ -22,9 +25,10 @@ use crate::{
     Env, Error, Host, HostError, Val,
 };
 
-pub type FootprintMap = MeteredOrdMap<Rc<LedgerKey>, AccessType, Budget>;
+pub(crate) type FootprintMap = MeteredOrdMap<Rc<LedgerKey>, AccessType, Budget>;
 pub type EntryWithLiveUntil = (Rc<LedgerEntry>, Option<u32>);
-pub type StorageMap = MeteredOrdMap<Rc<LedgerKey>, Option<EntryWithLiveUntil>, Budget>;
+pub(crate) type HostEntryWithLiveUntil = (Rc<LazyLedgerEntry>, Option<u32>);
+pub(crate) type StorageMap = MeteredOrdMap<Rc<LedgerKey>, Option<HostEntryWithLiveUntil>, Budget>;
 
 /// The in-memory instance storage of the current running contract. Initially
 /// contains entries from the `ScMap` of the corresponding `ScContractInstance`
@@ -99,7 +103,7 @@ pub trait SnapshotSource {
 /// against a suitably fresh [SnapshotSource].
 // Notes on metering: covered by the underneath `MeteredOrdMap`.
 #[derive(Clone, Default, Hash)]
-pub struct Footprint(pub FootprintMap);
+pub(crate) struct Footprint(pub(crate) FootprintMap);
 
 impl Footprint {
     #[cfg(any(test, feature = "recording_mode"))]
@@ -177,9 +181,23 @@ pub(crate) enum FootprintMode {
 /// [FootprintMode::Enforcing] mode and enforces partitioned access.
 #[derive(Clone, Default)]
 pub struct Storage {
-    pub footprint: Footprint,
+    pub(crate) footprint: Footprint,
     pub(crate) mode: FootprintMode,
-    pub map: StorageMap,
+    pub(crate) map: StorageMap,
+}
+
+/// Helper struct holding common state for TTL extension operations.
+struct TtlExtensionInfo {
+    entry: Rc<LazyLedgerEntry>,
+    old_live_until: u32,
+    current_ttl: u32,
+    max_live_until: u32,
+}
+
+impl TtlExtensionInfo {
+    fn max_network_extension(&self) -> u32 {
+        self.max_live_until.saturating_sub(self.old_live_until)
+    }
 }
 
 // Notes on metering: all storage operations: `put`, `get`, `del`, `has` are
@@ -190,7 +208,7 @@ impl Storage {
     /// never used by stellar-core when interacting with the Soroban host, nor
     /// does the Soroban host ever generate any. Therefore the storage system
     /// will reject them with [ScErrorCode::InternalError] if they ever occur.
-    pub fn check_supported_ledger_entry_type(le: &LedgerEntry) -> Result<(), HostError> {
+    pub(crate) fn check_supported_ledger_entry_type(le: &LedgerEntry) -> Result<(), HostError> {
         use crate::xdr::LedgerEntryData::*;
         match le.data {
             Account(_) | Trustline(_) | ContractData(_) | ContractCode(_) => Ok(()),
@@ -204,7 +222,7 @@ impl Storage {
     /// never used by stellar-core when interacting with the Soroban host, nor
     /// does the Soroban host ever generate any. Therefore the storage system
     /// will reject them with [ScErrorCode::InternalError] if they ever occur.
-    pub fn check_supported_ledger_key_type(lk: &LedgerKey) -> Result<(), HostError> {
+    pub(crate) fn check_supported_ledger_key_type(lk: &LedgerKey) -> Result<(), HostError> {
         use LedgerKey::*;
         match lk {
             Account(_) | Trustline(_) | ContractData(_) | ContractCode(_) => Ok(()),
@@ -216,7 +234,7 @@ impl Storage {
     /// Constructs a new [Storage] in [FootprintMode::Enforcing] using a
     /// given [Footprint] and a storage map populated with all the keys
     /// listed in the [Footprint].
-    pub fn with_enforcing_footprint_and_map(footprint: Footprint, map: StorageMap) -> Self {
+    pub(crate) fn with_enforcing_footprint_and_map(footprint: Footprint, map: StorageMap) -> Self {
         Self {
             mode: FootprintMode::Enforcing,
             footprint,
@@ -235,12 +253,15 @@ impl Storage {
         }
     }
 
-    // Helper function the next 3 `get`-variants funnel into.
-    fn try_get_full_helper(
+    // Helper for getting the internal storage entry wrapper in read-only mode.
+    // This allows for accessing the entry without decoding it, which is useful
+    // for the functions that don't need to read the actual underlying
+    // `LedgerEntry`.
+    fn try_get_host_ledger_entry(
         &mut self,
         key: &Rc<LedgerKey>,
         host: &Host,
-    ) -> Result<Option<EntryWithLiveUntil>, HostError> {
+    ) -> Result<Option<HostEntryWithLiveUntil>, HostError> {
         let _span = tracy_span!("storage get");
         Self::check_supported_ledger_key_type(key)?;
         self.prepare_read_only_access(key, host)?;
@@ -248,7 +269,38 @@ impl Storage {
             // Key has to be in the storage map at this point due to
             // `prepare_read_only_access`.
             None => Err((ScErrorType::Storage, ScErrorCode::InternalError).into()),
-            Some(pair_option) => Ok(pair_option.clone()),
+            Some(maybe_entry) => Ok(maybe_entry.clone()),
+        }
+    }
+
+    // Helper function the next 3 `get`-variants funnel into.
+    fn try_get_full_helper(
+        &mut self,
+        key: &Rc<LedgerKey>,
+        host: &Host,
+    ) -> Result<Option<EntryWithLiveUntil>, HostError> {
+        match self.try_get_host_ledger_entry(key, host)? {
+            None => Ok(None),
+            Some((entry, live_until)) => {
+                let was_decoded = entry.is_decoded();
+                let decoded = entry.decoded(host.budget_ref())?;
+                if !was_decoded {
+                    let decoded_key = ledger_entry_to_ledger_key(&decoded, host)?;
+                    if !host
+                        .as_budget()
+                        .compare(key.as_ref(), &decoded_key)?
+                        .is_eq()
+                    {
+                        return Err(host.err(
+                            ScErrorType::Storage,
+                            ScErrorCode::InternalError,
+                            "storage ledger key mismatch after decoding",
+                            &[],
+                        ));
+                    }
+                }
+                Ok(Some((decoded, live_until)))
+            }
         }
     }
 
@@ -339,6 +391,13 @@ impl Storage {
                 self.footprint.enforce_access(key, ty, host.budget_ref())?;
             }
         };
+        let val = match val {
+            Some((entry, live_until)) => Some((
+                Rc::metered_new(LazyLedgerEntry::from_decoded(entry), host.budget_ref())?,
+                live_until,
+            )),
+            None => None,
+        };
         self.map = self.map.insert(Rc::clone(key), val, host.budget_ref())?;
         Ok(())
     }
@@ -411,48 +470,38 @@ impl Storage {
         key_val: Option<Val>,
     ) -> Result<bool, HostError> {
         let _span = tracy_span!("storage has");
-        Ok(self.try_get_full(key, host, key_val)?.is_some())
+        let res = self
+            .try_get_host_ledger_entry(key, host)
+            .map_err(|e| host.decorate_storage_error(e, key.as_ref(), key_val))?;
+        Ok(res.is_some())
     }
 
-    /// Extends `key` to live `extend_to` ledgers from now (not counting the
-    /// current ledger) if the current `live_until_ledger_seq` for the entry is
-    /// `threshold` ledgers or less away from the current ledger.
-    ///
-    /// If attempting to extend an entry past `Host::max_live_until_ledger()`
-    /// - if the entry is `Persistent`, the entries's new
-    ///   `live_until_ledger_seq` is clamped to it.
-    /// - if the entry is `Temporary`, returns error.
-    ///
-    /// This operation is only defined within a host as it relies on ledger
-    /// state.
-    ///
-    /// This operation does not modify any ledger entries, but does change the
-    /// internal storage
-    pub(crate) fn extend_ttl(
+    /// Common setup for TTL extension operations. Returns the entry info
+    /// needed to compute and apply the TTL extension.
+    fn prepare_extend_ttl(
         &mut self,
         host: &Host,
-        key: Rc<LedgerKey>,
-        threshold: u32,
+        key: &Rc<LedgerKey>,
         extend_to: u32,
         key_val: Option<Val>,
-    ) -> Result<(), HostError> {
-        let _span = tracy_span!("extend key");
-        Self::check_supported_ledger_key_type(&key)?;
+    ) -> Result<TtlExtensionInfo, HostError> {
+        Self::check_supported_ledger_key_type(key)?;
 
-        if threshold > extend_to {
-            return Err(host.err(
-                ScErrorType::Storage,
-                ScErrorCode::InvalidInput,
-                "threshold must be <= extend_to",
-                &[threshold.into(), extend_to.into()],
-            ));
-        }
         #[cfg(any(test, feature = "recording_mode"))]
-        self.handle_maybe_expired_entry(&key, host)?;
+        self.handle_maybe_expired_entry(key, host)?;
 
         // Extending deleted/non-existing/out-of-footprint entries will result in
         // an error.
-        let (entry, old_live_until) = self.get_with_live_until_ledger(&key, &host, key_val)?;
+        let (entry, old_live_until) = self
+            .try_get_host_ledger_entry(key, host)
+            .map_err(|e| host.decorate_storage_error(e, key.as_ref(), key_val))?
+            .ok_or_else(|| {
+                host.decorate_storage_error(
+                    (ScErrorType::Storage, ScErrorCode::MissingValue).into(),
+                    key.as_ref(),
+                    key_val,
+                )
+            })?;
         let old_live_until = old_live_until.ok_or_else(|| {
             host.err(
                 ScErrorType::Storage,
@@ -472,8 +521,163 @@ impl Storage {
             ));
         }
 
-        let mut new_live_until = host.with_ledger_info(|li| {
-            li.sequence_number.checked_add(extend_to).ok_or_else(|| {
+        let max_live_until = host.max_live_until_ledger()?;
+
+        let durability = get_key_durability(key).ok_or_else(|| {
+            host.err(
+                ScErrorType::Storage,
+                ScErrorCode::InternalError,
+                "durability is missing",
+                &[],
+            )
+        })?;
+        let max_ttl = max_live_until.saturating_sub(ledger_seq);
+        if matches!(durability, ContractDataDurability::Temporary) && extend_to > max_ttl {
+            //  for `Temporary` entries TTL has to be exact - most of
+            //  the time entry has to live until the exact specified
+            //  ledger, or else something bad would happen (e.g. nonce
+            //  expiring before the corresponding signature, thus
+            //  allowing replay and double spend).
+            return Err(host.err(
+                ScErrorType::Storage,
+                ScErrorCode::InvalidAction,
+                "trying to extend temporary entry past max TTL allowed by network: {} > {}",
+                &[extend_to.into(), max_ttl.into()],
+            ));
+        }
+        let current_ttl = old_live_until.saturating_sub(ledger_seq);
+        Ok(TtlExtensionInfo {
+            entry,
+            old_live_until,
+            current_ttl,
+            max_live_until,
+        })
+    }
+
+    /// Updates the storage map with a new live_until value if it extends the TTL.
+    fn apply_ttl_extension(
+        &mut self,
+        host: &Host,
+        key: Rc<LedgerKey>,
+        ttl_ext_info: TtlExtensionInfo,
+        new_live_until: u32,
+    ) -> Result<(), HostError> {
+        if new_live_until > ttl_ext_info.old_live_until {
+            self.map = self.map.insert(
+                key,
+                Some((ttl_ext_info.entry, Some(new_live_until))),
+                host.budget_ref(),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Extends `key` to live `extend_to` ledgers from now (not counting the
+    /// current ledger) if the current `live_until_ledger_seq` for the entry is
+    /// `threshold` ledgers or less away from the current ledger.
+    ///
+    /// If attempting to extend an entry past `Host::max_live_until_ledger()`
+    /// - if the entry is `Persistent`, the entries's new
+    ///   `live_until_ledger_seq` is clamped to it.
+    /// - if the entry is `Temporary`, returns error.
+    ///
+    /// This operation is only defined within a host as it relies on ledger
+    /// state.
+    ///
+    /// This operation does not modify any ledger entries, but does change the
+    /// internal storage.
+    pub(crate) fn extend_ttl(
+        &mut self,
+        host: &Host,
+        key: Rc<LedgerKey>,
+        threshold: u32,
+        extend_to: u32,
+        key_val: Option<Val>,
+    ) -> Result<(), HostError> {
+        let _span = tracy_span!("extend key");
+
+        if threshold > extend_to {
+            return Err(host.err(
+                ScErrorType::Storage,
+                ScErrorCode::InvalidInput,
+                "threshold must be <= extend_to",
+                &[threshold.into(), extend_to.into()],
+            ));
+        }
+
+        let ttl_ext_info = self.prepare_extend_ttl(host, &key, extend_to, key_val)?;
+
+        // Saturating is safe because the result is immediately clamped to
+        // `max_live_until` below
+        let mut new_live_until =
+            host.with_ledger_info(|li| Ok(li.sequence_number.saturating_add(extend_to)))?;
+
+        // Clamp persistent entries to max network TTL (temporary entries
+        // wouldn't get here).
+        new_live_until = new_live_until.min(ttl_ext_info.max_live_until);
+
+        if ttl_ext_info.current_ttl <= threshold {
+            self.apply_ttl_extension(host, key, ttl_ext_info, new_live_until)?;
+        }
+        Ok(())
+    }
+
+    /// Extends TTL of a ledger entry with min/max extension controls.
+    ///
+    /// The function extends the TTL to be up to `extend_to` ledgers from
+    /// current ledger. The TTL extension only actually happens if the
+    /// amount of extension ledgers is at least `min_extension`; otherwise this
+    /// function is a no-op. The amount of extension ledgers will not exceed
+    /// `max_extension` ledgers.
+    ///
+    /// If attempting to extend an entry past `Host::max_live_until_ledger()`
+    /// - if the entry is `Persistent`, the entry's new
+    ///   `live_until_ledger_seq` is clamped to it.
+    /// - if the entry is `Temporary`, returns error.
+    ///
+    /// This operation is only defined within a host as it relies on ledger
+    /// state.
+    ///
+    /// This operation does not modify any ledger entries, but does change the
+    /// internal storage.
+    pub(crate) fn extend_ttl_v2(
+        &mut self,
+        host: &Host,
+        key: Rc<LedgerKey>,
+        extend_to: u32,
+        min_extension: u32,
+        max_extension: u32,
+        key_val: Option<Val>,
+    ) -> Result<(), HostError> {
+        let _span = tracy_span!("extend key v2");
+
+        if max_extension < min_extension {
+            return Err(host.err(
+                ScErrorType::Storage,
+                ScErrorCode::InvalidInput,
+                "max_extension must be >= min_extension",
+                &[max_extension.into(), min_extension.into()],
+            ));
+        }
+
+        let ttl_ext_info = self.prepare_extend_ttl(host, &key, extend_to, key_val)?;
+
+        // Compute the initial TTL extension and clamp to not exceed
+        // network/argument limits
+        let ttl_ext_init = extend_to.saturating_sub(ttl_ext_info.current_ttl);
+        let ttl_ext_final = ttl_ext_init
+            .min(max_extension)
+            .min(ttl_ext_info.max_network_extension());
+
+        // If final extension < min_extension, return without changes
+        if ttl_ext_final < min_extension {
+            return Ok(());
+        }
+
+        let new_live_until = ttl_ext_info
+            .old_live_until
+            .checked_add(ttl_ext_final)
+            .ok_or_else(|| {
                 // overflowing here means a misconfiguration of the network (the
                 // ttl is too large), in which case we immediately flag it as an
                 // unrecoverable `InternalError`, even though the source is
@@ -482,45 +686,9 @@ impl Storage {
                     ScErrorType::Context,
                     ScErrorCode::InternalError,
                 ))
-            })
-        })?;
+            })?;
 
-        if new_live_until > host.max_live_until_ledger()? {
-            if let Some(durability) = get_key_durability(&key) {
-                if matches!(durability, ContractDataDurability::Persistent) {
-                    new_live_until = host.max_live_until_ledger()?;
-                } else {
-                    //  for `Temporary` entries TTL has to be exact - most of
-                    //  the time entry has to live until the exact specified
-                    //  ledger, or else something bad would happen (e.g. nonce
-                    //  expiring before the corresponding signature, thus
-                    //  allowing replay and double spend).
-                    return Err(host.err(
-                        ScErrorType::Storage,
-                        ScErrorCode::InvalidAction,
-                        "trying to extend past max live_until ledger",
-                        &[new_live_until.into()],
-                    ));
-                }
-            } else {
-                return Err(host.err(
-                    ScErrorType::Storage,
-                    ScErrorCode::InternalError,
-                    "durability is missing",
-                    &[],
-                ));
-            }
-        }
-
-        if new_live_until > old_live_until && old_live_until.saturating_sub(ledger_seq) <= threshold
-        {
-            self.map = self.map.insert(
-                key,
-                Some((entry.clone(), Some(new_live_until))),
-                host.budget_ref(),
-            )?;
-        }
-        Ok(())
+        self.apply_ttl_extension(host, key, ttl_ext_info, new_live_until)
     }
 
     #[cfg(any(test, feature = "recording_mode"))]
@@ -566,8 +734,10 @@ impl Storage {
         host: &Host,
     ) -> Result<Option<EntryWithLiveUntil>, HostError> {
         match self.map.get::<Rc<LedgerKey>>(key, host.budget_ref())? {
-            Some(pair_option) => Ok(pair_option.clone()),
-            None => Ok(None),
+            Some(Some((entry, live_until))) => {
+                Ok(Some((entry.decoded(host.budget_ref())?, *live_until)))
+            }
+            Some(None) | None => Ok(None),
         }
     }
 
@@ -587,7 +757,33 @@ impl Storage {
                     .map
                     .contains_key::<Rc<LedgerKey>>(key, host.budget_ref())?
                 {
-                    let value = src.get(&key)?;
+                    // Re-encode (unmetered) the entry and store it encoded to
+                    // emulate the behavior of the enforcing mode, which
+                    // receives an encoded entry as the input.
+                    use crate::xdr::WriteXdr;
+                    let value = match src.get(&key)? {
+                        Some((entry, live_until)) => {
+                            let encoded =
+                                entry.to_xdr(crate::DEFAULT_XDR_RW_LIMITS).map_err(|_| {
+                                    HostError::from((
+                                        ScErrorType::Storage,
+                                        ScErrorCode::InternalError,
+                                    ))
+                                })?;
+                            // The holder allocation here is intentionally not
+                            // metered to avoid double-charging allocation
+                            // in e2e mode.
+                            // This *very slightly* reduces metering accuracy in
+                            // unit tests, but it's generally rather inaccurate
+                            // anyways as it doesn't do any of the e2e
+                            // invocation work.
+                            Some((
+                                Rc::new(LazyLedgerEntry::from_encoded(encoded.into())),
+                                live_until,
+                            ))
+                        }
+                        None => None,
+                    };
                     self.map = self.map.insert(key.clone(), value, host.budget_ref())?;
                 }
                 self.footprint.record_access(key, ty, host.budget_ref())?;

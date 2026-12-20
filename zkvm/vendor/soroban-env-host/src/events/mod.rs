@@ -42,6 +42,13 @@ fn display_address(addr: &ScAddress, f: &mut std::fmt::Formatter<'_>) -> std::fm
             };
             write!(f, "{}", strkey)
         }
+        ScAddress::MuxedContract(muxed_contract) => {
+            let strkey = stellar_strkey::MuxedContract {
+                contract_id: muxed_contract.contract_id.0 .0,
+                id: muxed_contract.id,
+            };
+            write!(f, "{}", strkey)
+        }
         // Note, that claimable balance and liquidity pool types can't normally
         // appear in host, so we have the proper rendering for these here just
         // for consistency (similar to e.g. non-representable ScVal types).
@@ -81,6 +88,7 @@ fn display_scval(scv: &ScVal, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Resu
         ),
         ScVal::Bytes(v) => write!(f, "Bytes({})", v.0),
         ScVal::String(v) => write!(f, "\"{}\"", v.0),
+        ScVal::ExecutableTag(v) => write!(f, "ExecutableTag(\"{}\")", v.0),
         ScVal::Symbol(v) => write!(f, "{}", v.0),
         ScVal::Vec(None) => write!(f, "[]"),
         ScVal::Vec(Some(vec)) => {
@@ -121,6 +129,14 @@ fn display_scval(scv: &ScVal, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Resu
             executable: ContractExecutable::StellarAsset,
             ..
         }) => write!(f, "ContractInstance(StellarAsset)"),
+        ScVal::ContractInstance(ScContractInstance {
+            executable: ContractExecutable::ExternalRef(external_ref),
+            ..
+        }) => {
+            write!(f, "ContractInstance(ExternalRef(")?;
+            display_address(&external_ref.executable_owner, f)?;
+            write!(f, ", {}))", external_ref.tag.0)
+        }
     }
 }
 

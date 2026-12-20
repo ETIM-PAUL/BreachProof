@@ -2,6 +2,7 @@ pub(crate) mod observe;
 
 mod address;
 mod auth;
+mod auth_delegation;
 mod basic;
 mod bls12_381;
 mod bn254;
@@ -13,6 +14,7 @@ mod depth_limit;
 mod dispatch;
 mod e2e_tests;
 mod event;
+mod executable_tag;
 mod finish;
 mod frame;
 mod host;
@@ -28,6 +30,7 @@ mod linear_memory;
 mod map;
 #[cfg(feature = "testutils")]
 mod metering_benchmark;
+mod ml_dsa;
 mod num;
 mod poseidon;
 mod post_mvp;

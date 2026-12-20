@@ -6,8 +6,8 @@ use crate::{
     storage::Storage,
     xdr::{
         AccountId, ContractCostType, ContractDataDurability, ContractExecutable,
-        CreateContractArgs, CreateContractArgsV2, Duration, Hash, Int128Parts, Int256Parts,
-        LedgerKey, LedgerKeyAccount, LedgerKeyContractCode, LedgerKeyContractData,
+        ContractIdPreimage, CreateContractArgs, CreateContractArgsV2, Duration, Hash, Int128Parts,
+        Int256Parts, LedgerKey, LedgerKeyAccount, LedgerKeyContractCode, LedgerKeyContractData,
         LedgerKeyTrustLine, PublicKey, ScAddress, ScContractInstance, ScError, ScErrorCode,
         ScErrorType, ScMap, ScMapEntry, ScNonceKey, ScVal, ScVec, TimePoint, TrustLineAsset,
         UInt128Parts, UInt256Parts, Uint256,
@@ -40,6 +40,7 @@ fn host_obj_discriminant(ho: &HostObject) -> usize {
         HostObject::Map(_) => 12,
         HostObject::Address(_) => 13,
         HostObject::MuxedAddress(_) => 14,
+        HostObject::ExecutableTag(_) => 15,
     }
 }
 
@@ -67,6 +68,9 @@ impl Compare<HostObject> for Host {
                 (Symbol(a), Symbol(b)) => self.as_budget().compare(&a.as_slice(), &b.as_slice()),
                 (Address(a), Address(b)) => self.as_budget().compare(a, b),
                 (MuxedAddress(a), MuxedAddress(b)) => self.as_budget().compare(a, b),
+                (ExecutableTag(a), ExecutableTag(b)) => {
+                    self.as_budget().compare(&a.0.as_slice(), &b.0.as_slice())
+                }
 
                 // List out at least one side of all the remaining cases here so
                 // we don't accidentally forget to update this when/if a new
@@ -85,7 +89,8 @@ impl Compare<HostObject> for Host {
                 | (String(_), _)
                 | (Symbol(_), _)
                 | (Address(_), _)
-                | (MuxedAddress(_), _) => {
+                | (MuxedAddress(_), _)
+                | (ExecutableTag(_), _) => {
                     let a = host_obj_discriminant(a);
                     let b = host_obj_discriminant(b);
                     Ok(a.cmp(&b))
@@ -191,8 +196,9 @@ impl_compare_fixed_size_ord_type!(ScNonceKey);
 impl_compare_fixed_size_ord_type!(PublicKey);
 impl_compare_fixed_size_ord_type!(TrustLineAsset);
 impl_compare_fixed_size_ord_type!(ContractDataDurability);
+impl_compare_fixed_size_ord_type!(ContractIdPreimage);
 impl_compare_fixed_size_ord_type!(CreateContractArgs);
-impl_compare_fixed_size_ord_type!(CreateContractArgsV2);
+// NB: CreateContractArgsV2 is not here: it has a variable-size constructor_args ScVec.
 
 impl_compare_fixed_size_ord_type!(LedgerKeyAccount);
 impl_compare_fixed_size_ord_type!(LedgerKeyTrustLine);
@@ -216,6 +222,13 @@ impl Compare<ScVec> for Budget {
     fn compare(&self, a: &ScVec, b: &ScVec) -> Result<Ordering, Self::Error> {
         let a: &Vec<ScVal> = a;
         let b: &Vec<ScVal> = b;
+        self.charge(
+            ContractCostType::MemCpy,
+            Some(
+                <ScVal as DeclaredSizeForMetering>::DECLARED_SIZE
+                    .saturating_mul(a.len().min(b.len()) as u64),
+            ),
+        )?;
         self.compare(a, b)
     }
 }
@@ -226,6 +239,13 @@ impl Compare<ScMap> for Budget {
     fn compare(&self, a: &ScMap, b: &ScMap) -> Result<Ordering, Self::Error> {
         let a: &Vec<ScMapEntry> = a;
         let b: &Vec<ScMapEntry> = b;
+        self.charge(
+            ContractCostType::MemCpy,
+            Some(
+                <ScMapEntry as DeclaredSizeForMetering>::DECLARED_SIZE
+                    .saturating_mul(a.len().min(b.len()) as u64),
+            ),
+        )?;
         self.compare(a, b)
     }
 }
@@ -238,6 +258,40 @@ impl Compare<ScMapEntry> for Budget {
             Ordering::Equal => self.compare(&a.val, &b.val),
             cmp => Ok(cmp),
         }
+    }
+}
+
+impl Compare<CreateContractArgsV2> for Budget {
+    type Error = HostError;
+
+    fn compare(
+        &self,
+        a: &CreateContractArgsV2,
+        b: &CreateContractArgsV2,
+    ) -> Result<Ordering, Self::Error> {
+        match self.compare(&a.contract_id_preimage, &b.contract_id_preimage)? {
+            Ordering::Equal => match self.compare(&a.executable, &b.executable)? {
+                Ordering::Equal => {
+                    let a_args: &Vec<ScVal> = &a.constructor_args;
+                    let b_args: &Vec<ScVal> = &b.constructor_args;
+                    self.compare(a_args, b_args)
+                }
+                cmp => Ok(cmp),
+            },
+            cmp => Ok(cmp),
+        }
+    }
+}
+
+impl Compare<CreateContractArgsV2> for Host {
+    type Error = HostError;
+
+    fn compare(
+        &self,
+        a: &CreateContractArgsV2,
+        b: &CreateContractArgsV2,
+    ) -> Result<Ordering, Self::Error> {
+        self.as_budget().compare(a, b)
     }
 }
 
@@ -264,6 +318,10 @@ impl Compare<ScVal> for Budget {
             }
 
             (Symbol(a), Symbol(b)) => {
+                <Self as Compare<&[u8]>>::compare(self, &a.as_slice(), &b.as_slice())
+            }
+
+            (ExecutableTag(a), ExecutableTag(b)) => {
                 <Self as Compare<&[u8]>>::compare(self, &a.as_slice(), &b.as_slice())
             }
 
@@ -297,6 +355,7 @@ impl Compare<ScVal> for Budget {
             | (Bytes(_), _)
             | (String(_), _)
             | (Symbol(_), _)
+            | (ExecutableTag(_), _)
             | (ContractInstance(_), _)
             | (Bool(_), _)
             | (Void, _)
@@ -740,6 +799,11 @@ mod tests {
                     id: 0,
                     ed25519: xdr::Uint256([0; 32]),
                 })),
+            )
+            .unwrap(),
+            Tag::ExecutableTagObject => Val::try_from_val(
+                host,
+                &ScVal::ExecutableTag(xdr::ScString(b"tag".to_vec().try_into().unwrap())),
             )
             .unwrap(),
             Tag::ObjectCodeUpperBound => panic!(),
