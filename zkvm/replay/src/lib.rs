@@ -17,6 +17,9 @@ use std::rc::Rc;
 
 #[cfg(feature = "callfile")]
 pub mod callfile;
+pub mod rules;
+
+pub use rules::{BrokenReason, RuleId, RuleSpec, Verdict};
 
 pub const CALLS_DOMAIN: &[u8] = b"breachproof.calls.v1";
 
@@ -42,6 +45,7 @@ pub struct ReplayInput {
     /// Hash the claim was built against; the replay refuses a different snapshot.
     pub expected_snapshot_hash: [u8; 32],
     pub calls: Vec<Call>,
+    pub rule: RuleSpec,
 }
 
 /// One ledger entry whose value differs after the replay.
@@ -60,6 +64,8 @@ pub struct ReplayOutput {
     pub calls_hash: [u8; 32],
     pub ledger_seq: u32,
     pub network_id: [u8; 32],
+    pub rule: RuleSpec,
+    pub verdict: Verdict,
     /// `ScVal` XDR returned by each call.
     pub results: Vec<Vec<u8>>,
     /// Entries whose data changed, sorted by key.
@@ -130,9 +136,11 @@ pub fn replay(input: &ReplayInput) -> Result<ReplayOutput, String> {
     };
 
     let mut results = Vec::new();
+    let mut signers = std::collections::BTreeSet::new();
     for (i, call) in input.calls.iter().enumerate() {
         let host_fn = HostFunction::from_xdr(&call.host_fn, Limits::none()).map_err(|e| format!("call {i}: {e}"))?;
         let source = AccountId::from_xdr(&call.source_account, Limits::none()).map_err(|e| format!("call {i}: {e}"))?;
+        signers.insert(soroban_env_host::xdr::ScAddress::Account(source.clone()));
         let mut diag = Vec::new();
         let res = invoke_host_function_in_recording_mode(
             &Budget::default(),
@@ -192,11 +200,23 @@ pub fn replay(input: &ReplayInput) -> Result<ReplayOutput, String> {
     }
     changes.sort_by(|a, b| a.key.cmp(&b.key));
 
+    let side = |f: &mut dyn Iterator<Item = (Vec<u8>, LedgerEntryData)>| rules::Side::new(f.collect());
+    let before_side = side(&mut snap.entries.iter().map(|e| {
+        (e.key.clone(), LedgerEntryData::from_xdr(&e.data, Limits::none()).expect("validated above"))
+    }));
+    let after_side = side(&mut after.iter().map(|(k, (le, _))| (k.clone(), le.data.clone())));
+    let verdict = rules::check(
+        &input.rule,
+        &rules::Context { before: &before_side, after: &after_side, signers: &signers },
+    )?;
+
     Ok(ReplayOutput {
         snapshot_hash: snap.hash(),
         calls_hash: calls_hash(&input.calls),
         ledger_seq: snap.ledger_seq,
         network_id: snap.network_id,
+        rule: input.rule.clone(),
+        verdict,
         results,
         changes,
     })

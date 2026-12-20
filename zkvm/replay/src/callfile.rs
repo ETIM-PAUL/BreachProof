@@ -79,3 +79,24 @@ pub fn parse(json: &str) -> Result<Vec<Call>, String> {
         })
         .collect()
 }
+
+#[derive(Deserialize)]
+struct RuleFile {
+    rule: String,
+    target: String,
+    token: String,
+}
+
+fn contract_id(s: &str) -> Result<[u8; 32], String> {
+    stellar_strkey::Contract::from_string(s).map(|c| c.0).map_err(|e| format!("{s}: {e}"))
+}
+
+/// `{ "rule": "solvency", "target": "C...", "token": "C..." }`
+pub fn parse_rule(json: &str) -> Result<crate::RuleSpec, String> {
+    let f: RuleFile = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let id = match f.rule.as_str() {
+        "solvency" => crate::RuleId::Solvency,
+        other => return Err(format!("unknown rule {other}")),
+    };
+    Ok(crate::RuleSpec { id, target: contract_id(&f.target)?, token: contract_id(&f.token)? })
+}

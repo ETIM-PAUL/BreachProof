@@ -1,6 +1,6 @@
-//! Replay tests against the live-testnet snapshot in fixtures/.
+//! Replay and rule tests against the live-testnet snapshot in fixtures/.
 #![cfg(feature = "callfile")]
-use replay::{callfile, replay, ReplayInput};
+use replay::{callfile, replay, BrokenReason, ReplayInput, Verdict};
 use snapshot::Snapshot;
 use stellar_xdr::{LedgerEntryData, Limits, ReadXdr};
 
@@ -10,8 +10,17 @@ fn snapshot() -> Snapshot {
 
 fn input(calls_json: &str) -> ReplayInput {
     let snapshot = snapshot();
-    ReplayInput { expected_snapshot_hash: snapshot.hash(), snapshot, calls: callfile::parse(calls_json).unwrap() }
+    ReplayInput {
+        expected_snapshot_hash: snapshot.hash(),
+        snapshot,
+        calls: callfile::parse(calls_json).unwrap(),
+        rule: callfile::parse_rule(include_str!("../../../fixtures/rule-solvency.json")).unwrap(),
+    }
 }
+
+const MISSING_AUTH: &str = include_str!("../../../fixtures/exploit-missing-auth.json");
+const ROUNDING: &str = include_str!("../../../fixtures/exploit-rounding.json");
+const NORMAL: &str = include_str!("../../../fixtures/normal-use.json");
 
 fn trustline_deltas(out: &replay::ReplayOutput) -> Vec<i64> {
     out.changes
@@ -28,16 +37,33 @@ fn trustline_deltas(out: &replay::ReplayOutput) -> Vec<i64> {
 }
 
 #[test]
-fn missing_auth_exploit_pays_the_hunter() {
-    let out = replay(&input(include_str!("../../../fixtures/exploit-missing-auth.json"))).unwrap();
-    assert_eq!(trustline_deltas(&out), vec![80_000]);
-    assert_eq!(out.snapshot_hash, snapshot().hash());
+fn missing_auth_exploit_breaks_the_rule() {
+    let out = replay(&input(MISSING_AUTH)).unwrap();
+    // 80,000 shares are worth 800,000 tokens at the current price of 10.
+    assert_eq!(trustline_deltas(&out), vec![800_000]);
+    assert_eq!(out.verdict, Verdict::Broken(BrokenReason::ForeignShares));
+}
+
+#[test]
+fn rounding_exploit_breaks_the_rule() {
+    let out = replay(&input(ROUNDING)).unwrap();
+    // The hunter ends 8 tokens up (paid 11, got 19) and the share price fell.
+    assert_eq!(trustline_deltas(&out), vec![8]);
+    assert_eq!(out.verdict, Verdict::Broken(BrokenReason::PriceFell));
+}
+
+#[test]
+fn normal_use_holds() {
+    let out = replay(&input(NORMAL)).unwrap();
+    assert_eq!(out.verdict, Verdict::Holds);
+    // Deposit and redeem round-trip, then redeem 1,000 of the hunter's own shares: 1,000 * price 10.
+    assert_eq!(trustline_deltas(&out), vec![10_000]);
 }
 
 #[test]
 fn a_call_that_needs_the_victims_signature_is_rejected() {
     // deposit() checks auth for `user`. The hunter signs the transaction but is not the victim.
-    let mut v: serde_json::Value = serde_json::from_str(include_str!("../../../fixtures/exploit-missing-auth.json")).unwrap();
+    let mut v: serde_json::Value = serde_json::from_str(MISSING_AUTH).unwrap();
     v["calls"][0]["function"] = "deposit".into();
     let victim = v["calls"][0]["args"][0].clone();
     v["calls"][0]["args"] = serde_json::json!([victim, "i128:1"]);
@@ -47,13 +73,12 @@ fn a_call_that_needs_the_victims_signature_is_rejected() {
 
 #[test]
 fn a_different_snapshot_is_refused() {
-    let mut i = input(include_str!("../../../fixtures/exploit-missing-auth.json"));
+    let mut i = input(MISSING_AUTH);
     i.snapshot.ledger_seq += 1;
     assert!(replay(&i).unwrap_err().contains("expected hash"));
 }
 
 #[test]
 fn withdrawing_more_than_held_fails() {
-    let json = include_str!("../../../fixtures/exploit-missing-auth.json").replace("80000", "80001");
-    assert!(replay(&input(&json)).is_err());
+    assert!(replay(&input(&MISSING_AUTH.replace("80000", "80001"))).is_err());
 }
