@@ -639,6 +639,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bounty"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "public-result",
+ "serde_json",
+ "soroban-sdk",
+]
+
+[[package]]
 name = "bs58"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1947,6 +1957,7 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "methods",
+ "public-result",
  "replay",
  "risc0-zkvm",
  "serde_json",
@@ -3090,6 +3101,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "public-result"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "serde_json",
+]
+
+[[package]]
 name = "puffin"
 version = "0.19.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3312,6 +3331,7 @@ name = "replay"
 version = "0.1.0"
 dependencies = [
  "hex",
+ "public-result",
  "serde",
  "serde_json",
  "sha2",

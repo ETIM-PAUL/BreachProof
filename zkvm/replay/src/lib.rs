@@ -46,6 +46,8 @@ pub struct ReplayInput {
     pub expected_snapshot_hash: [u8; 32],
     pub calls: Vec<Call>,
     pub rule: RuleSpec,
+    /// sha256 of the encrypted report; committed so payment guarantees delivery.
+    pub report_hash: [u8; 32],
 }
 
 /// One ledger entry whose value differs after the replay.
@@ -66,6 +68,10 @@ pub struct ReplayOutput {
     pub network_id: [u8; 32],
     pub rule: RuleSpec,
     pub verdict: Verdict,
+    pub target_wasm_hash: [u8; 32],
+    /// Ed25519 key of the account that signed every call.
+    pub hunter: [u8; 32],
+    pub report_hash: [u8; 32],
     /// `ScVal` XDR returned by each call.
     pub results: Vec<Vec<u8>>,
     /// Entries whose data changed, sorted by key.
@@ -111,11 +117,69 @@ fn entry_of(e: &Entry) -> Result<LedgerEntry, String> {
     })
 }
 
+/// The one account that signs every call (the payout address).
+fn single_source(calls: &[Call]) -> Result<[u8; 32], String> {
+    let first = calls.first().ok_or("no calls")?;
+    if calls.iter().any(|c| c.source_account != first.source_account) {
+        return Err("all calls must share one source account".into());
+    }
+    match AccountId::from_xdr(&first.source_account, Limits::none()).map_err(|e| e.to_string())? {
+        AccountId(soroban_env_host::xdr::PublicKey::PublicKeyTypeEd25519(k)) => Ok(k.0),
+    }
+}
+
+/// Wasm hash of the target contract's code in the snapshot.
+fn target_wasm_hash(snap: &Snapshot, target: &[u8; 32]) -> Result<[u8; 32], String> {
+    for e in &snap.entries {
+        if let LedgerEntryData::ContractData(cd) = LedgerEntryData::from_xdr(&e.data, Limits::none()).map_err(|e| e.to_string())? {
+            let is_target = cd.contract == soroban_env_host::xdr::ScAddress::Contract(soroban_env_host::xdr::ContractId(soroban_env_host::xdr::Hash(*target)));
+            if let (true, soroban_env_host::xdr::ScVal::ContractInstance(i)) = (is_target, &cd.val) {
+                if let soroban_env_host::xdr::ContractExecutable::Wasm(h) = &i.executable {
+                    return Ok(h.0);
+                }
+                return Err("target is not a wasm contract".into());
+            }
+        }
+    }
+    Err("target contract instance not in snapshot".into())
+}
+
+impl ReplayOutput {
+    /// The journal the guest commits.
+    pub fn public(&self) -> public_result::PublicResult {
+        use public_result::*;
+        let (broken, reason) = match self.verdict {
+            Verdict::Holds => (false, REASON_NONE),
+            Verdict::Broken(BrokenReason::PriceFell) => (true, REASON_PRICE_FELL),
+            Verdict::Broken(BrokenReason::ForeignShares) => (true, REASON_FOREIGN_SHARES),
+        };
+        PublicResult {
+            network_id: self.network_id,
+            ledger_seq: self.ledger_seq,
+            snapshot_hash: self.snapshot_hash,
+            target_contract: self.rule.target,
+            target_wasm_hash: self.target_wasm_hash,
+            token_contract: self.rule.token,
+            rule_id: self.rule.id as u32,
+            broken,
+            reason,
+            hunter: self.hunter,
+            calls_hash: self.calls_hash,
+            report_hash: self.report_hash,
+            // Filled in by the damage-measurement step.
+            damage: 0,
+            damage_reference: 0,
+        }
+    }
+}
+
 pub fn replay(input: &ReplayInput) -> Result<ReplayOutput, String> {
     let snap = &input.snapshot;
     if snap.hash() != input.expected_snapshot_hash {
         return Err("snapshot does not match the expected hash".into());
     }
+    let hunter = single_source(&input.calls)?;
+    let target_wasm_hash = target_wasm_hash(snap, &input.rule.target)?;
     let state = Rc::new(State::default());
     let mut before: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
     for e in &snap.entries {
@@ -217,6 +281,9 @@ pub fn replay(input: &ReplayInput) -> Result<ReplayOutput, String> {
         network_id: snap.network_id,
         rule: input.rule.clone(),
         verdict,
+        target_wasm_hash,
+        hunter,
+        report_hash: input.report_hash,
         results,
         changes,
     })

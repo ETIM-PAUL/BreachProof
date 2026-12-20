@@ -1,0 +1,12 @@
+[package]
+name = "public-result"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# No dependencies: used by the zkVM guest, the host tools and the Soroban contract.
+
+[dev-dependencies]
+serde_json = "1"
+hex = "0.4"

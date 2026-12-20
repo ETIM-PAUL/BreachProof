@@ -9,6 +9,7 @@ publish = false
 methods = { path = "../methods" }
 replay = { path = "../replay", features = ["callfile"] }
 snapshot = { path = "../../crates/snapshot", default-features = false }
+public-result = { path = "../../crates/public-result" }
 risc0-zkvm = { workspace = true, features = ["client"] }
 sha2 = "0.10"
 hex = "0.4"

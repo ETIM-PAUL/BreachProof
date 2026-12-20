@@ -6,6 +6,8 @@ cd "$(dirname "$0")/.."
 cargo test -p hello
 cargo test -p vault
 cargo test -p snapshot
+cargo test -p public-result
+cargo test -p bounty
 cargo test -p replay --features callfile
 cargo build -p hello --release --target wasm32v1-none
 # Execute-only; skip Metal kernels (proving runs on x86/Docker).

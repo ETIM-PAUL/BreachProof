@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 snapshot = { path = "../../crates/snapshot", default-features = false }
+public-result = { path = "../../crates/public-result" }
 soroban-env-host = { version = "=30.0.1", default-features = false, features = ["recording_mode"] }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"

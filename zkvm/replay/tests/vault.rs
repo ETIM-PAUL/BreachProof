@@ -15,6 +15,7 @@ fn input(calls_json: &str) -> ReplayInput {
         snapshot,
         calls: callfile::parse(calls_json).unwrap(),
         rule: callfile::parse_rule(include_str!("../../../fixtures/rule-solvency.json")).unwrap(),
+        report_hash: [0x42; 32],
     }
 }
 

@@ -1,0 +1,16 @@
+{
+  "network_id": "cee0302d59844d32bdca915c8203dd44b33fbb7edc19051ea37abedf28ecd472",
+  "ledger_seq": 6349907,
+  "snapshot_hash": "9b2736cf62f759cff83785afce60ba8c451d356da91abc4a1b3ba10823c98aa2",
+  "target_contract": "e4c92654b167b2f3b57bc082ee2f518c6fd2c30fd065dbab3f1ea51346331406",
+  "target_wasm_hash": "2eb04667f2c0d41c53c5c89d3624e72f506139a87c526e511f58e4b14cc4d091",
+  "token_contract": "b7e470bd77ef19e0f128abb056c7a76f42ff8cef779f2a11ab7cb6a0a752f500",
+  "rule_id": 1,
+  "broken": true,
+  "reason": 2,
+  "hunter": "GDME7LFVCCVMPBHVVBMMMGJKOSX5SHGEQDK4A4ZNRX3MWGUI2Q3JOAQ5",
+  "calls_hash": "c1d3064d5127109751916f7403bd5a70aebf435def89d436552d3157f11631d4",
+  "report_hash": "4242424242424242424242424242424242424242424242424242424242424242",
+  "damage": "0",
+  "damage_reference": "0"
+}
