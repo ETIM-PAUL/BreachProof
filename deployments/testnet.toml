@@ -21,3 +21,15 @@ token = "CC36I4F5O7XRTYHRFCV3AVWHU5XUF74M553Z6KQRVN6LNIFHKL2QBONO"
 token_issuer = "GARBZVYOIUVUUQLTEZ7CEJYFZJCBOZD7ZY6X24DGBKR4JQACHVH4F75A"
 hunter = "GDME7LFVCCVMPBHVVBMMMGJKOSX5SHGEQDK4A4ZNRX3MWGUI2Q3JOAQ5"
 snapshot_hash_example = "28f61ac92d96616a0cf0cd3df805e68ac3b8394b21c35868d57605ff8632eb34"
+
+# Bounty vault (contracts/bounty). Bounty 0 protects the demo vault with the solvency rule.
+[bounty]
+contract = "CAVZCVI5V3WMEKI66DEZPEE6DPJZB3YJKOYSU724FTLVSUSYJPQ2UQAS"
+verifier = "CCJ5EHJ263ORDXIGTSMHJOFFH7YHKE5FDTRZHV3KGUBS7IV7DKID77YJ"
+reward_token = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"   # native XLM
+bounty_0_reward_stroops = 1000000000
+bounty_0_create_tx = "54b7791b65a9918feb6afba015a87f242f70ee2d963ac9436f058063f96555f2"
+# Image ID of the exploit guest as built in the prover container (docker/image-id.sh).
+# The macOS build differs (3d5daed2...): register the container's, it produces the proofs.
+exploit_image_id = "0d429d3aaee72a296452c8a7d46b3eee0a08071d33ba0f280163a315bd9bef86"
+report_key = "unset: placeholder until report encryption exists"

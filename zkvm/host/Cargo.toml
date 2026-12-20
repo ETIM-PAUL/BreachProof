@@ -24,3 +24,7 @@ prove = ["risc0-zkvm/prove"]
 name = "prove"
 path = "src/bin/prove.rs"
 required-features = ["prove"]
+
+[[bin]]
+name = "image-id"
+path = "src/bin/image-id.rs"
