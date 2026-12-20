@@ -1,0 +1,17 @@
+[package]
+name = "snapshot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hex = { version = "0.4", features = ["serde"] }
+stellar-xdr = { version = "25", features = ["curr", "std", "base64", "serde"] }
+stellar-strkey = "0.0.13"
+ureq = { version = "2", features = ["json"] }
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
