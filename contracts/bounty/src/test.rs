@@ -280,6 +280,65 @@ mod claim {
         assert_eq!(c.token.balance(&hunter(&c.env)), 600);
     }
 
+    /// A second open bounty on the same target, code and rule.
+    fn second_bounty(c: &Ctx, code: [u8; 32]) {
+        let owner = Address::generate(&c.env);
+        StellarAssetClient::new(&c.env, &c.token.address).mint(&owner, &1_000);
+        let b = |x: [u8; 32]| BytesN::from_array(&c.env, &x);
+        c.bounty.create_bounty(&owner, &c.token.address, &300, &b(TARGET), &b(code), &1, &b(RULE_TOKEN), &b(IMAGE), &b([5; 32]), &false);
+    }
+
+    fn try_claim_on(c: &Ctx, id: u32, r: &PublicResult) -> bool {
+        let j = journal(&c.env, r);
+        c.bounty.try_claim(&id, &seal(&c.env, &j), &j).is_ok()
+    }
+
+    #[test]
+    fn a_copied_proof_pays_the_original_hunter_and_only_once() {
+        let c = setup();
+        second_bounty(&c, CODE);
+        let j = journal(&c.env, &good(&c.env));
+        let s = seal(&c.env, &j);
+        // A copycat submits the stolen proof first; the money still goes to the hunter inside it.
+        c.bounty.claim(&0, &s, &j);
+        assert_eq!(c.token.balance(&hunter(&c.env)), 600);
+        // Replaying it on the second bounty for the same bug is refused.
+        assert!(c.bounty.try_claim(&1, &s, &j).is_err());
+        assert_eq!(c.bounty.get_bounty(&1).status, Status::Open);
+        assert_eq!(c.token.balance(&hunter(&c.env)), 600);
+    }
+
+    #[test]
+    fn a_different_call_sequence_is_a_different_exploit() {
+        let c = setup();
+        second_bounty(&c, CODE);
+        assert!(try_claim_on(&c, 0, &good(&c.env)));
+        let mut other = good(&c.env);
+        other.calls_hash = [0x77; 32];
+        assert!(try_claim_on(&c, 1, &other));
+    }
+
+    #[test]
+    fn a_patched_target_can_be_exploited_again_with_the_same_calls() {
+        let c = setup();
+        let patched = [0x55; 32];
+        second_bounty(&c, patched);
+        assert!(try_claim_on(&c, 0, &good(&c.env)));
+        let mut again = good(&c.env);
+        again.target_wasm_hash = patched;
+        assert!(try_claim_on(&c, 1, &again));
+    }
+
+    #[test]
+    fn a_rejected_duplicate_does_not_block_later_claims() {
+        let c = setup();
+        let mut bad = good(&c.env);
+        bad.broken = false;
+        bad.reason = 0;
+        assert!(!try_claim(&c, &bad));
+        assert!(try_claim(&c, &good(&c.env)));
+    }
+
     #[test]
     fn every_mismatched_field_is_rejected() {
         let c = setup();

@@ -149,6 +149,8 @@ enum Key {
     Claim(u32),
     NextId,
     Bounty(u32),
+    /// An exploit already paid: target, target code, rule, hash of its call sequence.
+    Seen(BytesN<32>, BytesN<32>, u32, BytesN<32>),
 }
 
 fn bump(env: &Env, key: &Key) {
@@ -235,6 +237,11 @@ impl Bounty {
         assert!(r.ledger_seq <= now, "snapshot is from the future");
         assert!(now - r.ledger_seq <= max_age, "snapshot too old");
 
+        // The same call sequence against the same code and rule pays once, whichever
+        // bounty it is submitted to. A copied proof still names the original hunter.
+        let seen = Key::Seen(r.target_contract.clone(), r.target_wasm_hash.clone(), r.rule_id, r.calls_hash.clone());
+        assert!(!env.storage().persistent().has(&seen), "exploit already claimed");
+
         // The journal digest is what the zkVM program committed to.
         let digest: BytesN<32> = env.crypto().sha256(&journal).into();
         let verifier: Address = env.storage().instance().get(&Key::Verifier).unwrap();
@@ -274,6 +281,8 @@ impl Bounty {
             claimed_at: now,
             paused,
         };
+        env.storage().persistent().set(&seen, &id);
+        bump(&env, &seen);
         let ckey = Key::Claim(id);
         env.storage().persistent().set(&ckey, &record);
         bump(&env, &ckey);
