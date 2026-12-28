@@ -1,6 +1,6 @@
 import { getAddress, requestAccess, signTransaction } from "@stellar/freighter-api";
 import {
-  type BountyView, type Signer, fetchWasmHash, listBounties, postBounty, xlmToStroops,
+  type BountyView, type Signer, fetchWasmHash, getClaim, listBounties, postBounty, trackClaim, xlmToStroops,
 } from "./chain.ts";
 import { DEMO, EXPLORER_TX, EXPLOIT_IMAGE_ID, NATIVE_XLM_CONTRACT, NETWORK_PASSPHRASE } from "./config.ts";
 
@@ -79,6 +79,54 @@ async function refreshList() {
   }
 }
 
+// ---- claim tracker ----
+let trackTimer: number | undefined;
+
+function paintSteps(state: "idle" | "waiting" | "paid" | "failed") {
+  $("steps").hidden = state === "idle";
+  const sub = $("s-submitted"), paid = $("s-paid");
+  sub.className = state === "waiting" ? "active" : state === "idle" ? "" : "done";
+  paid.className = state === "paid" ? "done" : state === "failed" ? "fail" : "";
+  if (state === "failed") sub.className = "done";
+}
+
+function trackMsg(text: string, kind: "" | "ok" | "err" = "") {
+  const m = $("trackmsg");
+  m.textContent = text;
+  m.className = kind;
+}
+
+async function startTracking(hash: string) {
+  window.clearTimeout(trackTimer);
+  const h = hash.trim();
+  const tick = async () => {
+    try {
+      const s = await trackClaim(h);
+      if (s.state === "waiting") {
+        paintSteps("waiting");
+        trackMsg("Not in a ledger yet. Checking again every few seconds…");
+        trackTimer = window.setTimeout(tick, 3000);
+      } else if (s.state === "paid") {
+        paintSteps("paid");
+        trackMsg(`Paid ${(Number(s.paid) / 1e7).toLocaleString(undefined, { maximumFractionDigits: 7 })} in ledger ${s.ledger}.`, "ok");
+        localStorage.setItem("bp.claimTx", h);
+        refreshList();
+      } else if (s.state === "failed") {
+        paintSteps("failed");
+        trackMsg(`The network rejected this claim in ledger ${s.ledger}. Nothing was paid; the bounty is still open.`, "err");
+      } else {
+        paintSteps("idle");
+        trackMsg(`Not a claim: ${s.reason}.`, "err");
+      }
+    } catch (e) {
+      paintSteps("idle");
+      trackMsg((e as Error).message, "err");
+    }
+  };
+  localStorage.setItem("bp.claimTx", h);
+  await tick();
+}
+
 function card(b: BountyView): HTMLElement {
   const native = b.rewardToken === NATIVE_XLM_CONTRACT;
   const amount = native ? `${(Number(b.reward) / 1e7).toLocaleString(undefined, { maximumFractionDigits: 7 })} XLM` : `${b.reward} units`;
@@ -109,6 +157,18 @@ function card(b: BountyView): HTMLElement {
     kv.append(a, c);
   }
   div.append(top, kv);
+  if (b.status === "Paid") {
+    getClaim(b.id).then((c) => {
+      if (!c) return;
+      for (const [k, v] of [["Paid to", short(c.hunter)], ["Report hash", short(c.reportHash)], ["Claimed at", `ledger ${c.claimedAt}`]]) {
+        const a = document.createElement("span");
+        a.textContent = k;
+        const d = document.createElement("span");
+        d.textContent = v;
+        kv.append(a, d);
+      }
+    });
+  }
   return div;
 }
 
@@ -153,6 +213,15 @@ $("demo").addEventListener("click", async () => {
   await readWasm();
 });
 $("form").addEventListener("submit", submit);
+$("trackform").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  startTracking(input("txhash").value);
+});
+const savedTx = new URLSearchParams(location.search).get("tx") ?? localStorage.getItem("bp.claimTx");
+if (savedTx) {
+  input("txhash").value = savedTx;
+  startTracking(savedTx);
+}
 
 getAddress().then((r) => { if (!r.error && r.address) { signer = freighterSigner(r.address); $("connect").textContent = short(r.address); } }).catch(() => {});
 refreshList();

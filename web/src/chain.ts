@@ -161,3 +161,66 @@ export async function listBounties(): Promise<BountyView[]> {
   }
   return out;
 }
+
+// ---- claim tracking -------------------------------------------------------
+
+export type ClaimState =
+  | { state: "waiting" } // not in a ledger yet
+  | { state: "paid"; paid: bigint; ledger: number }
+  | { state: "failed"; ledger: number }
+  | { state: "not-a-claim"; reason: string };
+
+/** What a transaction looked like on the ledger, reduced to what the tracker needs. */
+export interface TxFacts {
+  status: "NOT_FOUND" | "SUCCESS" | "FAILED";
+  ledger?: number;
+  /** Function and contract of its first operation, if it invokes a contract. */
+  invoked?: { fn: string; contract: string };
+  returnValue?: unknown;
+}
+
+/** Pure decision: is this transaction a claim on our bounty contract, and where is it? */
+export function classifyClaim(t: TxFacts, bountyContract = BOUNTY_CONTRACT): ClaimState {
+  if (t.status === "NOT_FOUND") return { state: "waiting" };
+  if (!t.invoked) return { state: "not-a-claim", reason: "this transaction does not call a contract" };
+  if (t.invoked.contract !== bountyContract) return { state: "not-a-claim", reason: "this transaction is for a different contract" };
+  if (t.invoked.fn !== "claim") return { state: "not-a-claim", reason: `this transaction calls ${t.invoked.fn}, not claim` };
+  if (t.status === "FAILED") return { state: "failed", ledger: t.ledger ?? 0 };
+  return { state: "paid", paid: BigInt(t.returnValue as bigint), ledger: t.ledger ?? 0 };
+}
+
+export async function trackClaim(txHash: string): Promise<ClaimState> {
+  if (!/^[0-9a-fA-F]{64}$/.test(txHash.trim())) throw new Error("a transaction hash is 64 hex characters");
+  const r = await server.getTransaction(txHash.trim().toLowerCase());
+  if (r.status === rpc.Api.GetTransactionStatus.NOT_FOUND) return classifyClaim({ status: "NOT_FOUND" });
+  const tx = TransactionBuilder.fromXDR(r.envelopeXdr as never, NETWORK_PASSPHRASE) as unknown as {
+    operations: { type: string; func?: { type: string; invokeContract?: { contractAddress: unknown; functionName: unknown } } }[];
+  };
+  const op = tx.operations[0];
+  const ic = op?.type === "invokeHostFunction" ? op.func?.invokeContract : undefined;
+  const invoked = ic ? { fn: String(ic.functionName), contract: Address.fromScAddress(ic.contractAddress as never).toString() } : undefined;
+  const ok = r.status === rpc.Api.GetTransactionStatus.SUCCESS;
+  return classifyClaim({
+    status: ok ? "SUCCESS" : "FAILED",
+    ledger: r.ledger,
+    invoked,
+    returnValue: ok && r.returnValue ? scValToNative(r.returnValue as never) : undefined,
+  });
+}
+
+export interface ClaimRecordView {
+  hunter: string;
+  paid: bigint;
+  reportHash: string;
+  claimedAt: number;
+}
+
+/** The on-chain record of a paid claim, or null when the deployed contract has none. */
+export async function getClaim(id: number): Promise<ClaimRecordView | null> {
+  try {
+    const c = (await read("get_claim", nativeToScVal(id, { type: "u32" }))) as Record<string, any>;
+    return { hunter: String(c.hunter), paid: BigInt(c.paid), reportHash: bytesToHex(Uint8Array.from(c.report_hash)), claimedAt: Number(c.claimed_at) };
+  } catch {
+    return null;
+  }
+}

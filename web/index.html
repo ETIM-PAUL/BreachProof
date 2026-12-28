@@ -62,6 +62,20 @@
         <p id="status" role="status"></p>
       </form>
 
+      <section id="tracker">
+        <h2>Track a claim</h2>
+        <p class="muted">Paste the transaction hash printed by <code>breachproof submit</code>. The page follows it until the bounty is paid.</p>
+        <form id="trackform" class="inline" autocomplete="off">
+          <input id="txhash" placeholder="transaction hash (64 hex characters)" spellcheck="false" />
+          <button type="submit" id="track">Track</button>
+        </form>
+        <ol id="steps" class="steps" hidden>
+          <li id="s-submitted"><b>Submitted</b><span>Waiting for the network to include it</span></li>
+          <li id="s-paid"><b>Paid</b><span>Proof verified on-chain and reward sent to the hunter</span></li>
+        </ol>
+        <p id="trackmsg" role="status"></p>
+      </section>
+
       <section>
         <h2>Bounties</h2>
         <div id="list" class="list"><p class="muted">Loading…</p></div>
