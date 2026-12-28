@@ -77,7 +77,7 @@ inv --source "$HUNTER" -- disclosure --id "$ID" | tee "$W/disclosure.json"
 grep -q '"publishable":false' "$W/disclosure.json" || { echo "FAIL: the disclosure clock is not running"; exit 1; }
 grep -q '"fixed":false' "$W/disclosure.json" || { echo "FAIL: the bounty claims to be fixed already"; exit 1; }
 echo "disclosure clock is running: the hunter may not publish yet"
-HUNTER_ADDR=$(stellar keys address bp-hunter 2>/dev/null)
+HUNTER_ADDR=$(stellar keys address "$HUNTER" 2>/dev/null)
 inv --source "$HUNTER" -- hunter_record --hunter "$HUNTER_ADDR" | tee "$W/hunter.json"
 grep -q '"findings":[1-9]' "$W/hunter.json" || { echo "FAIL: the hunter record shows no paid finding"; exit 1; }
 echo "hunter record counts the finding"
