@@ -54,3 +54,14 @@ token = "CC36I4F5O7XRTYHRFCV3AVWHU5XUF74M553Z6KQRVN6LNIFHKL2QBONO"
 assets = 1300000
 shares = 130000
 victim_shares = 80000
+
+# Gate 2 passed on 28 Dec 2026: real Groth16 proof of the missing-auth exploit,
+# claimed on bounty-v3 bounty 1, vault paused in the same transaction.
+[gate2]
+bounty_id = 1
+image_id = "b3f85ac8fb69dba4487386cba6eaabe29ff1e01a4d9a86418fd628a970c88dec"
+claim_tx = "eebe5f2918efa7ea969161095cf4cd53199d907f0730ed3a5bee0eeabb94e141"
+prove_seconds = 8974
+cycles = 7897088
+paid_stroops = 200000000
+damage_bps = 6153
