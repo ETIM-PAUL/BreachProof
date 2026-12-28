@@ -15,7 +15,7 @@ ADMIN=$(stellar keys address $D); VICTIM=$(stellar keys address bp-victim); HUNT
 q() { grep -v -e dotenv -e '^$' -e 'settings' -e '^  +' || true; }
 
 stellar contract build --package bounty >/dev/null 2>&1; stellar contract build --package vault >/dev/null 2>&1
-BOUNTY=$(stellar contract deploy --wasm target/wasm32v1-none/release/bounty.wasm --source $D $N -- --verifier "$VERIFIER" --max_snapshot_age 17280 2>/dev/null | tail -1)
+BOUNTY=$(stellar contract deploy --wasm target/wasm32v1-none/release/bounty.wasm --source $D $N -- --verifier "$VERIFIER" --max_snapshot_age 17280 --image_id "${IMAGE_ID:?set IMAGE_ID to the official prover image id (from a container build)}" 2>/dev/null | tail -1)
 VAULT=$(stellar contract deploy --wasm target/wasm32v1-none/release/vault.wasm --source $D $N -- --token $TOKEN --admin "$ADMIN" 2>/dev/null | tail -1)
 echo "bounty $BOUNTY"; echo "vault  $VAULT"
 tok() { stellar contract invoke --id $TOKEN --source $D $N -- "$@" 2>&1 | q | tail -1; }

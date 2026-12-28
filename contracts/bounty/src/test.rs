@@ -9,7 +9,7 @@ fn decodes_the_golden_sample_like_the_guest_side() {
     let journal = hex::decode(include_str!("../../../fixtures/public-result-sample.hex").trim()).unwrap();
 
     let env = Env::default();
-    let id = env.register(Bounty, (<Address as soroban_sdk::testutils::Address>::generate(&env), 100u32));
+    let id = env.register(Bounty, (<Address as soroban_sdk::testutils::Address>::generate(&env), 100u32, BytesN::from_array(&env, &[4u8; 32])));
     let v = BountyClient::new(&env, &id).decode_result(&Bytes::from_slice(&env, &journal));
 
     let hex32 = |b: &BytesN<32>| hex::encode(b.to_array());
@@ -33,7 +33,7 @@ fn decodes_the_golden_sample_like_the_guest_side() {
 #[should_panic(expected = "bad journal length")]
 fn rejects_a_short_journal() {
     let env = Env::default();
-    let id = env.register(Bounty, (<Address as soroban_sdk::testutils::Address>::generate(&env), 100u32));
+    let id = env.register(Bounty, (<Address as soroban_sdk::testutils::Address>::generate(&env), 100u32, BytesN::from_array(&env, &[4u8; 32])));
     BountyClient::new(&env, &id).decode_result(&Bytes::from_slice(&env, &[0u8; 10]));
 }
 
@@ -41,7 +41,7 @@ fn rejects_a_short_journal() {
 #[should_panic(expected = "malformed journal")]
 fn rejects_a_journal_with_the_wrong_magic() {
     let env = Env::default();
-    let id = env.register(Bounty, (<Address as soroban_sdk::testutils::Address>::generate(&env), 100u32));
+    let id = env.register(Bounty, (<Address as soroban_sdk::testutils::Address>::generate(&env), 100u32, BytesN::from_array(&env, &[4u8; 32])));
     BountyClient::new(&env, &id).decode_result(&Bytes::from_slice(&env, &[0u8; public_result::LEN]));
 }
 
@@ -64,7 +64,7 @@ mod create {
         let owner = Address::generate(&env);
         StellarAssetClient::new(&env, &sac.address()).mint(&owner, &1_000);
         let verifier = Address::generate(&env);
-        let id = env.register(Bounty, (verifier, 100u32));
+        let id = env.register(Bounty, (verifier, 100u32, BytesN::from_array(&env, &[4u8; 32])));
         Ctx { bounty: BountyClient::new(&env, &id), token: TokenClient::new(&env, &sac.address()), owner, env }
     }
 
@@ -111,6 +111,53 @@ mod create {
             let r = c.bounty.try_create_bounty(&c.owner, &c.token.address, &10, &b(1), &b(2), &1, &b(3), &b(4), &b(5), &false, &w);
             assert_eq!(r.is_ok(), ok, "window {w}");
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "not the official prover program")]
+    fn a_bounty_cannot_name_a_different_prover_program() {
+        let c = setup();
+        let b = |x: u8| BytesN::from_array(&c.env, &[x; 32]);
+        c.bounty.create_bounty(&c.owner, &c.token.address, &100, &b(1), &b(2), &1, &b(3), &b(9), &b(5), &false, &1_000);
+    }
+
+    #[test]
+    fn the_official_prover_program_is_public() {
+        let c = setup();
+        assert_eq!(c.bounty.image_id(), BytesN::from_array(&c.env, &[4; 32]));
+    }
+
+    #[test]
+    fn an_unclaimed_bounty_can_be_cancelled_only_after_the_escrow_period() {
+        use soroban_sdk::testutils::Ledger;
+        let c = setup();
+        c.env.ledger().set_sequence_number(100);
+        let id = create(&c, 400, 1);
+        assert!(c.bounty.try_cancel(&id).is_err(), "too early");
+        c.env.ledger().set_sequence_number(100 + MIN_ESCROW_LEDGERS - 1);
+        assert!(c.bounty.try_cancel(&id).is_err(), "one ledger early");
+        c.env.ledger().set_sequence_number(100 + MIN_ESCROW_LEDGERS);
+        assert_eq!(c.bounty.cancel(&id), 400);
+        assert_eq!(c.token.balance(&c.owner), 1_000);
+        assert_eq!(c.bounty.get_bounty(&id).status, Status::Cancelled);
+        assert!(c.bounty.try_cancel(&id).is_err(), "only once");
+    }
+
+    #[test]
+    fn only_the_owner_can_cancel() {
+        use soroban_sdk::testutils::{Ledger, MockAuth, MockAuthInvoke};
+        use soroban_sdk::IntoVal;
+        let c = setup();
+        c.env.ledger().set_sequence_number(100);
+        let id = create(&c, 400, 1);
+        c.env.ledger().set_sequence_number(100 + MIN_ESCROW_LEDGERS);
+        let thief = Address::generate(&c.env);
+        c.env.mock_auths(&[MockAuth {
+            address: &thief,
+            invoke: &MockAuthInvoke { contract: &c.bounty.address, fn_name: "cancel", args: (id,).into_val(&c.env), sub_invokes: &[] },
+        }]);
+        assert!(c.bounty.try_cancel(&id).is_err());
+        assert_eq!(c.bounty.get_bounty(&id).status, Status::Open);
     }
 
     #[test]
@@ -200,7 +247,7 @@ mod claim {
         let owner = Address::generate(&env);
         StellarAssetClient::new(&env, &sac.address()).mint(&owner, &1_000);
         let verifier = env.register(MockVerifier, ());
-        let id = env.register(Bounty, (verifier, 100u32));
+        let id = env.register(Bounty, (verifier, 100u32, BytesN::from_array(&env, &[4u8; 32])));
         let bounty = BountyClient::new(&env, &id);
         let b = |x: [u8; 32]| BytesN::from_array(&env, &x);
         bounty.create_bounty(&owner, &sac.address(), &600, &b(TARGET), &b(CODE), &1, &b(RULE_TOKEN), &b(IMAGE), &b([5; 32]), &false, &1_000);
@@ -511,6 +558,33 @@ mod claim {
     }
 
     #[test]
+    fn a_cancelled_or_paid_bounty_cannot_be_claimed_or_cancelled() {
+        use soroban_sdk::testutils::Ledger;
+        let c = setup();
+        let j = journal(&c.env, &good(&c.env));
+        c.bounty.claim(&0, &seal(&c.env, &j), &j);
+        c.env.ledger().set_sequence_number(LEDGER + MIN_ESCROW_LEDGERS + 1);
+        assert!(c.bounty.try_cancel(&0).is_err(), "paid bounties keep their payout");
+        second_bounty(&c, [0x55; 32]);
+        let later = LEDGER + 2 * MIN_ESCROW_LEDGERS + 1;
+        c.env.ledger().set_sequence_number(later);
+        c.bounty.cancel(&1);
+        let mut r = good(&c.env);
+        r.target_wasm_hash = [0x55; 32];
+        r.ledger_seq = later - 5;
+        r.calls_hash = [0x99; 32];
+        assert!(!try_claim_on(&c, 1, &r), "cancelled bounties pay nothing");
+    }
+
+    #[test]
+    fn a_huge_reward_still_pays_by_tier_without_overflowing() {
+        // 5% of an i128 near its maximum: the plain multiply would overflow.
+        let big: i128 = i128::MAX - 7;
+        let paid = big.checked_mul(5).map(|v| v / 100).unwrap_or_else(|| big / 100 * 5 + big % 100 * 5 / 100);
+        assert!(paid > 0 && paid < big / 10);
+    }
+
+    #[test]
     fn every_mismatched_field_is_rejected() {
         let c = setup();
         let mut cases: std::vec::Vec<(&str, PublicResult)> = std::vec::Vec::new();
@@ -664,7 +738,7 @@ mod claim {
         let owner = Address::generate(&env);
         StellarAssetClient::new(&env, &sac.address()).mint(&owner, &1_000);
         let verifier = env.register(MockVerifier, ());
-        let id = env.register(Bounty, (verifier, 100u32));
+        let id = env.register(Bounty, (verifier, 100u32, BytesN::from_array(&env, &[4u8; 32])));
         let bounty = BountyClient::new(&env, &id);
         let vault_id = env.register(vault::Vault, (sac.address(), Address::generate(&env)));
         let vault = vault::VaultClient::new(&env, &vault_id);

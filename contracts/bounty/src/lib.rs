@@ -57,7 +57,13 @@ pub fn decode(env: &Env, journal: &Bytes) -> ResultView {
 pub enum Status {
     Open,
     Paid,
+    /// The owner took the escrow back after the minimum escrow period.
+    Cancelled,
 }
+
+/// An unclaimed bounty stays funded for at least this long (about 30 days of ledgers),
+/// so a hunter who starts work can rely on it. After that the owner may cancel.
+pub const MIN_ESCROW_LEDGERS: u32 = 518_400;
 
 /// What a protocol registers. The vault later accepts a proof only if its
 /// image ID, target wasm hash, target contract, rule and token all match.
@@ -84,6 +90,8 @@ pub struct BountyData {
     pub pause_on_claim: bool,
     /// Ledgers the protocol has to patch after a claim pays, before the hunter may publish.
     pub patch_window: u32,
+    /// Ledger the bounty was posted in.
+    pub created_at: u32,
     pub status: Status,
 }
 
@@ -192,6 +200,7 @@ enum Key {
     Hunter(Address),
     HunterBounties(Address),
     Verifier,
+    Image,
     MaxAge,
     Claim(u32),
     NextId,
@@ -212,7 +221,9 @@ pub struct Bounty;
 impl Bounty {
     /// `verifier` is the RISC Zero Groth16 verifier contract proofs are checked with.
     /// `max_snapshot_age` is how many ledgers old a proven snapshot may be.
-    pub fn __constructor(env: Env, verifier: Address, max_snapshot_age: u32) {
+    /// `image_id` is the one official prover program; bounties may only accept proofs from it.
+    pub fn __constructor(env: Env, verifier: Address, max_snapshot_age: u32, image_id: BytesN<32>) {
+        env.storage().instance().set(&Key::Image, &image_id);
         env.storage().instance().set(&Key::Verifier, &verifier);
         env.storage().instance().set(&Key::MaxAge, &max_snapshot_age);
         env.storage().instance().set(&Key::NextId, &0u32);
@@ -239,6 +250,8 @@ impl Bounty {
         assert!(reward > 0, "reward must be positive");
         assert!((1..=5).contains(&rule_id), "unknown rule");
         assert!((1..=MAX_PATCH_WINDOW).contains(&patch_window), "bad patch window");
+        let official: BytesN<32> = env.storage().instance().get(&Key::Image).unwrap();
+        assert!(image_id == official, "not the official prover program");
 
         token::Client::new(&env, &reward_token).transfer(&owner, &env.current_contract_address(), &reward);
 
@@ -259,6 +272,7 @@ impl Bounty {
                 report_key,
                 pause_on_claim,
                 patch_window,
+                created_at: env.ledger().sequence(),
                 status: Status::Open,
             },
         );
@@ -299,10 +313,15 @@ impl Bounty {
 
         // Pay by proven damage; the rest of the escrow goes back to the protocol.
         let bps = damage_bps(r.damage, r.damage_reference);
-        let paid = b.reward * payout_percent(bps) as i128 / 100;
+        let pct = payout_percent(bps) as i128;
+        // reward * pct / 100 without overflowing for very large rewards.
+        let paid = b.reward.checked_mul(pct).map(|v| v / 100).unwrap_or_else(|| b.reward / 100 * pct + b.reward % 100 * pct / 100);
         let refund = b.reward - paid;
 
-        // Mark paid before moving funds.
+        // Record everything that stops a second payout before any funds move or any
+        // other contract is called.
+        env.storage().persistent().set(&seen, &id);
+        bump(&env, &seen);
         b.status = Status::Paid;
         env.storage().persistent().set(&key, &b);
         bump(&env, &key);
@@ -332,8 +351,6 @@ impl Bounty {
             paused,
             patch_deadline: now.saturating_add(b.patch_window),
         };
-        env.storage().persistent().set(&seen, &id);
-        bump(&env, &seen);
         let ckey = Key::Claim(id);
         env.storage().persistent().set(&ckey, &record);
         bump(&env, &ckey);
@@ -349,6 +366,27 @@ impl Bounty {
         bump(&env, &lkey);
         env.events().publish((Symbol::new(&env, "claimed"), id), (r.hunter, paid));
         paid
+    }
+
+    /// Take the escrow of an unclaimed bounty back, once it has been open for
+    /// `MIN_ESCROW_LEDGERS`. Only the owner may. Returns the amount refunded.
+    pub fn cancel(env: Env, id: u32) -> i128 {
+        let key = Key::Bounty(id);
+        let mut b: BountyData = env.storage().persistent().get(&key).expect("no such bounty");
+        b.owner.require_auth();
+        assert!(b.status == Status::Open, "bounty is not open");
+        assert!(env.ledger().sequence() >= b.created_at.saturating_add(MIN_ESCROW_LEDGERS), "escrow period has not ended");
+        b.status = Status::Cancelled;
+        env.storage().persistent().set(&key, &b);
+        bump(&env, &key);
+        token::Client::new(&env, &b.reward_token).transfer(&env.current_contract_address(), &b.owner, &b.reward);
+        env.events().publish((Symbol::new(&env, "cancelled"), id), b.reward);
+        b.reward
+    }
+
+    /// The one prover program bounties accept.
+    pub fn image_id(env: Env) -> BytesN<32> {
+        env.storage().instance().get(&Key::Image).unwrap()
     }
 
     /// Prove the fix. After a bounty was paid and the target patched, anyone may submit

@@ -350,6 +350,10 @@ export interface TimelineInput {
 export function buildTimeline(t: TimelineInput): TimelineStep[] {
   const paid = t.status === "Paid";
   const steps: TimelineStep[] = [{ label: "Posted and funded", detail: `${t.rewardText} held in escrow by the contract`, state: "done" }];
+  if (t.status === "Cancelled") {
+    steps.push({ label: "Cancelled", detail: "The protocol took the escrow back after the 30-day minimum; nothing was paid", state: "fail" });
+    return steps;
+  }
   steps.push(
     paid
       ? {

@@ -50,6 +50,8 @@ elif [ -n "${REMOTE:-}" ]; then scripts/remote-prove.sh "$REMOTE" "$W/snapshot.j
 else docker/prove-exploit.sh "$W/snapshot.json" demo/exploit-missing-auth.json demo/rule-solvency.json "$W/receipt.json"; fi
 IMAGE=$(python3 -c "import json;print(json.load(open('$W/receipt.json'))['image_id'])")
 echo "proof made by program $IMAGE"
+OFFICIAL=$(inv --source "$HUNTER" -- image_id | tr -d '"')
+[ "$OFFICIAL" = "$IMAGE" ] || { echo "FAIL: the bounty contract only accepts program $OFFICIAL; redeploy it with IMAGE_ID=$IMAGE"; exit 1; }
 
 step "5. protocol posts a bounty that accepts that program"
 stellar contract fetch --id $VAULT --network $NET --out-file "$W/vault.wasm" 2>/dev/null
