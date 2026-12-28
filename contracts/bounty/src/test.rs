@@ -142,7 +142,6 @@ mod create {
 
 mod claim {
     use super::*;
-    use std::string::ToString as _;
     use public_result::{PublicResult, REASON_FOREIGN_SHARES};
     use soroban_sdk::testutils::{Address as _, Ledger};
     use soroban_sdk::token::{StellarAssetClient, TokenClient};
@@ -235,8 +234,8 @@ mod claim {
             hunter: HUNTER,
             calls_hash: [7; 32],
             report_hash: [8; 32],
-            damage: 0,
-            damage_reference: 0,
+            damage: 800_000,
+            damage_reference: 1_300_000,
         }
     }
 
@@ -358,5 +357,69 @@ mod claim {
         r.rule_id = 2;
         assert!(!try_claim(&c, &r));
         assert!(c.bounty.try_get_claim(&0).is_err());
+    }
+
+    /// Claim a 600-token bounty for an exploit that drained `damage` of `reference`.
+    fn claim_for_drain(damage: u128, reference: u128) -> (Ctx<'static>, i128) {
+        let c = setup();
+        let mut r = good(&c.env);
+        r.damage = damage;
+        r.damage_reference = reference;
+        let j = journal(&c.env, &r);
+        let paid = c.bounty.claim(&0, &seal(&c.env, &j), &j);
+        (c, paid)
+    }
+
+    #[test]
+    fn draining_10_percent_and_100_percent_pay_different_tiers() {
+        let (c10, paid10) = claim_for_drain(130_000, 1_300_000);
+        let (c100, paid100) = claim_for_drain(1_300_000, 1_300_000);
+        assert_eq!(paid10, 300); // 10% drain: half the reward
+        assert_eq!(paid100, 600); // everything drained: the full reward
+        assert_ne!(paid10, paid100);
+        assert_eq!(c10.token.balance(&hunter(&c10.env)), 300);
+        assert_eq!(c100.token.balance(&hunter(&c100.env)), 600);
+    }
+
+    #[test]
+    fn the_unpaid_part_of_the_reward_goes_back_to_the_owner() {
+        let (c, paid) = claim_for_drain(130_000, 1_300_000);
+        assert_eq!(paid, 300);
+        // The owner started with 1,000, escrowed 600, and gets 300 back.
+        let owner = c.bounty.get_bounty(&0).owner;
+        assert_eq!(c.token.balance(&owner), 700);
+        assert_eq!(c.token.balance(&c.bounty.address), 0, "nothing is left in escrow");
+        assert_eq!(c.bounty.get_bounty(&0).status, Status::Paid);
+    }
+
+    #[test]
+    fn every_tier_pays_its_share() {
+        // (drain in tokens out of 10,000, expected payout of 600)
+        for (damage, want) in [(10_000u128, 600i128), (5_000, 600), (4_999, 300), (1_000, 300), (999, 120), (100, 120), (99, 30), (1, 30), (0, 30)] {
+            let (_, paid) = claim_for_drain(damage, 10_000);
+            assert_eq!(paid, want, "drain {damage} of 10000");
+        }
+    }
+
+    #[test]
+    fn the_claim_record_keeps_the_proven_damage() {
+        let (c, _) = claim_for_drain(130_000, 1_300_000);
+        let rec = c.bounty.get_claim(&0);
+        assert_eq!(rec.damage_bps, 1_000);
+        assert_eq!(rec.paid, 300);
+    }
+
+    #[test]
+    fn tier_helpers() {
+        assert_eq!(damage_bps(0, 0), 0);
+        assert_eq!(damage_bps(5, 0), 0);
+        assert_eq!(damage_bps(1, 3), 3_333);
+        assert_eq!(damage_bps(2_000, 1_000), 10_000, "capped at 100%");
+        assert_eq!(damage_bps(u128::MAX, u128::MAX - 1), 10_000, "no overflow");
+        assert!(damage_bps(u128::MAX - 1, u128::MAX) >= 9_999, "just under 100% at the largest size");
+        let half = damage_bps(u128::MAX / 2, u128::MAX);
+        assert!((4_999..=5_001).contains(&half), "half of a huge balance is about 50%, got {half}");
+        assert_eq!(payout_percent(10_000), 100);
+        assert_eq!(payout_percent(0), 5);
     }
 }

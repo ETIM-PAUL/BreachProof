@@ -187,6 +187,13 @@ fn main() -> Result<()> {
             let input = ReplayInput { snapshot: snap, expected_snapshot_hash: hash, calls: call_list, rule: rule_spec, report_hash };
             let result = replay(&input).map_err(|e| anyhow::anyhow!("exploit failed to replay: {e}"))?;
             println!("native check: {:?}  (snapshot {})", result.verdict, hex::encode(&hash[..6]));
+            if result.damage_reference > 0 {
+                let bps = result.damage.saturating_mul(10_000) / result.damage_reference;
+                println!(
+                    "damage: {} of {} tokens drained ({}.{:02}%); the bounty pays by tier on this",
+                    result.damage, result.damage_reference, bps / 100, bps % 100
+                );
+            }
             if report.is_some() {
                 println!("report hash committed in the proof: {}", hex::encode(report_hash));
             } else {

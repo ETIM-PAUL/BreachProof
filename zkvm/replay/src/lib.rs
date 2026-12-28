@@ -68,6 +68,10 @@ pub struct ReplayOutput {
     pub network_id: [u8; 32],
     pub rule: RuleSpec,
     pub verdict: Verdict,
+    /// Tokens the calls drained from the target; zero unless the rule broke.
+    pub damage: u128,
+    /// The target's holdings before the calls, which `damage` is measured against.
+    pub damage_reference: u128,
     pub target_wasm_hash: [u8; 32],
     /// Ed25519 key of the account that signed every call.
     pub hunter: [u8; 32],
@@ -166,9 +170,8 @@ impl ReplayOutput {
             hunter: self.hunter,
             calls_hash: self.calls_hash,
             report_hash: self.report_hash,
-            // Filled in by the damage-measurement step.
-            damage: 0,
-            damage_reference: 0,
+            damage: self.damage,
+            damage_reference: self.damage_reference,
         }
     }
 }
@@ -269,10 +272,12 @@ pub fn replay(input: &ReplayInput) -> Result<ReplayOutput, String> {
         (e.key.clone(), LedgerEntryData::from_xdr(&e.data, Limits::none()).expect("validated above"))
     }));
     let after_side = side(&mut after.iter().map(|(k, (le, _))| (k.clone(), le.data.clone())));
-    let verdict = rules::check(
-        &input.rule,
-        &rules::Context { before: &before_side, after: &after_side, signers: &signers },
-    )?;
+    let ctx = rules::Context { before: &before_side, after: &after_side, signers: &signers };
+    let verdict = rules::check(&input.rule, &ctx)?;
+    let (damage, damage_reference) = match verdict {
+        Verdict::Holds => (0, 0),
+        Verdict::Broken(_) => rules::damage(&input.rule, &ctx)?,
+    };
 
     Ok(ReplayOutput {
         snapshot_hash: snap.hash(),
@@ -281,6 +286,8 @@ pub fn replay(input: &ReplayInput) -> Result<ReplayOutput, String> {
         network_id: snap.network_id,
         rule: input.rule.clone(),
         verdict,
+        damage,
+        damage_reference,
         target_wasm_hash,
         hunter,
         report_hash: input.report_hash,

@@ -151,3 +151,13 @@ pub fn solvency(spec: &RuleSpec, ctx: &Context) -> Result<Verdict, String> {
     }
     Ok(Verdict::Holds)
 }
+
+/// How much the exploit drained, and what it was measured against.
+/// Returns `(damage, reference)`: tokens that left the target, and the target's
+/// holdings before the calls. Damage is zero if the vault ended with as much as it started with.
+pub fn damage(spec: &RuleSpec, ctx: &Context) -> Result<(u128, u128), String> {
+    let (before, after) = (vault_assets(ctx.before, spec)?, vault_assets(ctx.after, spec)?);
+    let reference = u128::try_from(before.max(0)).map_err(|_| "negative balance")?;
+    let drained = u128::try_from((before - after).max(0)).map_err(|_| "negative drain")?;
+    Ok((drained, reference))
+}

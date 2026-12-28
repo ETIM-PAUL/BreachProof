@@ -89,6 +89,38 @@ pub trait Verifier {
     fn verify(env: Env, seal: Bytes, image_id: BytesN<32>, journal: BytesN<32>);
 }
 
+/// Payout tiers, by how much of the target's holdings the exploit drained.
+/// `(minimum drain in basis points of holdings, share of the reward paid in percent)`,
+/// checked from the top. A drain of 10% pays half the reward; 50% or more pays all of it.
+pub const TIERS: [(u32, u32); 4] = [(5_000, 100), (1_000, 50), (100, 20), (0, 5)];
+
+/// Drain as basis points of what the target held (capped at 100%).
+pub fn damage_bps(damage: u128, reference: u128) -> u32 {
+    if reference == 0 {
+        return 0;
+    }
+    if damage >= reference {
+        return 10_000;
+    }
+    // damage < reference, so the ratio is below 1. Exact unless damage * 10_000 would
+    // overflow (a balance above 3.4e34), where dividing the denominator first is close enough.
+    let bps = match damage.checked_mul(10_000) {
+        Some(x) => x / reference,
+        None => damage / (reference / 10_000).max(1),
+    };
+    bps.min(10_000) as u32
+}
+
+/// Share of the reward, in percent, for a drain of `bps`.
+pub fn payout_percent(bps: u32) -> u32 {
+    for (min, pct) in TIERS {
+        if bps >= min {
+            return pct;
+        }
+    }
+    0
+}
+
 /// What a paid claim leaves on-chain. `report_hash` is the sha256 of the
 /// encrypted report the hunter will hand over, so the protocol can check it.
 #[contracttype]
@@ -96,6 +128,8 @@ pub trait Verifier {
 pub struct ClaimRecord {
     pub hunter: Address,
     pub paid: i128,
+    /// Drain proven by the guest, in basis points of the target's holdings.
+    pub damage_bps: u32,
     pub report_hash: BytesN<32>,
     pub calls_hash: BytesN<32>,
     pub snapshot_hash: BytesN<32>,
@@ -174,8 +208,9 @@ impl Bounty {
     }
 
     /// Claim a bounty with a proof. Anyone may submit it; the payout always
-    /// goes to the hunter address committed inside the proof. Returns the
-    /// amount paid.
+    /// goes to the hunter address committed inside the proof. The amount
+    /// follows the proven damage (see `TIERS`); the remainder returns to the
+    /// bounty's owner. Returns the amount paid to the hunter.
     pub fn claim(env: Env, id: u32, seal: Bytes, journal: Bytes) -> i128 {
         let key = Key::Bounty(id);
         let mut b: BountyData = env.storage().persistent().get(&key).expect("no such bounty");
@@ -198,14 +233,24 @@ impl Bounty {
         let verifier: Address = env.storage().instance().get(&Key::Verifier).unwrap();
         VerifierClient::new(&env, &verifier).verify(&seal, &b.image_id, &digest);
 
+        // Pay by proven damage; the rest of the escrow goes back to the protocol.
+        let bps = damage_bps(r.damage, r.damage_reference);
+        let paid = b.reward * payout_percent(bps) as i128 / 100;
+        let refund = b.reward - paid;
+
         // Mark paid before moving funds.
         b.status = Status::Paid;
         env.storage().persistent().set(&key, &b);
         bump(&env, &key);
-        token::Client::new(&env, &b.reward_token).transfer(&env.current_contract_address(), &r.hunter, &b.reward);
+        let tok = token::Client::new(&env, &b.reward_token);
+        tok.transfer(&env.current_contract_address(), &r.hunter, &paid);
+        if refund > 0 {
+            tok.transfer(&env.current_contract_address(), &b.owner, &refund);
+        }
         let record = ClaimRecord {
             hunter: r.hunter.clone(),
-            paid: b.reward,
+            paid,
+            damage_bps: bps,
             report_hash: r.report_hash,
             calls_hash: r.calls_hash,
             snapshot_hash: r.snapshot_hash,
@@ -214,8 +259,8 @@ impl Bounty {
         let ckey = Key::Claim(id);
         env.storage().persistent().set(&ckey, &record);
         bump(&env, &ckey);
-        env.events().publish((Symbol::new(&env, "claimed"), id), (r.hunter, b.reward));
-        b.reward
+        env.events().publish((Symbol::new(&env, "claimed"), id), (r.hunter, paid));
+        paid
     }
 
     /// The record of the paid claim on a bounty, including the hash of the

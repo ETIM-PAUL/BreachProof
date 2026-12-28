@@ -403,6 +403,14 @@
                   },
                   {
                     "key": {
+                      "symbol": "damage_bps"
+                    },
+                    "val": {
+                      "u32": 6153
+                    }
+                  },
+                  {
+                    "key": {
                       "symbol": "hunter"
                     },
                     "val": {
