@@ -4,7 +4,7 @@
 #![no_std]
 use public_result::PublicResult;
 use soroban_sdk::{
-    address_payload::AddressPayload, contract, contractclient, contractimpl, contracttype, token, Address, Bytes, BytesN, Env, Symbol,
+    address_payload::AddressPayload, contract, contractclient, contractimpl, contracttype, token, Address, Bytes, BytesN, Env, Symbol, Vec,
 };
 
 /// A decoded public result (see the `public-result` crate for the byte layout).
@@ -159,6 +159,18 @@ pub struct Disclosure {
     pub publishable: bool,
 }
 
+/// A hunter's public track record, kept per address with no account anywhere.
+#[contracttype]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct HunterRecord {
+    /// Bounties this address was paid for.
+    pub findings: u32,
+    /// Of those, findings whose fix was later proven on-chain.
+    pub fixes: u32,
+    /// Of those fixes, the ones proven by the patch deadline.
+    pub fixes_in_time: u32,
+}
+
 /// Longest patch window a bounty may set: about 90 days of ledgers.
 pub const MAX_PATCH_WINDOW: u32 = 1_555_200;
 
@@ -177,6 +189,8 @@ pub struct FixRecord {
 #[contracttype]
 enum Key {
     Fix(u32),
+    Hunter(Address),
+    HunterBounties(Address),
     Verifier,
     MaxAge,
     Claim(u32),
@@ -323,6 +337,16 @@ impl Bounty {
         let ckey = Key::Claim(id);
         env.storage().persistent().set(&ckey, &record);
         bump(&env, &ckey);
+        let hkey = Key::Hunter(record.hunter.clone());
+        let mut rec: HunterRecord = env.storage().persistent().get(&hkey).unwrap_or_default();
+        rec.findings += 1;
+        env.storage().persistent().set(&hkey, &rec);
+        bump(&env, &hkey);
+        let lkey = Key::HunterBounties(record.hunter.clone());
+        let mut ids: Vec<u32> = env.storage().persistent().get(&lkey).unwrap_or(Vec::new(&env));
+        ids.push_back(id);
+        env.storage().persistent().set(&lkey, &ids);
+        bump(&env, &lkey);
         env.events().publish((Symbol::new(&env, "claimed"), id), (r.hunter, paid));
         paid
     }
@@ -364,6 +388,15 @@ impl Bounty {
         let key = Key::Fix(id);
         env.storage().persistent().set(&key, &record);
         bump(&env, &key);
+        // The fix counts for the hunter whose finding it answers.
+        let hkey = Key::Hunter(claim.hunter.clone());
+        let mut rec: HunterRecord = env.storage().persistent().get(&hkey).unwrap_or_default();
+        rec.fixes += 1;
+        if record.in_time {
+            rec.fixes_in_time += 1;
+        }
+        env.storage().persistent().set(&hkey, &rec);
+        bump(&env, &hkey);
         env.events().publish((Symbol::new(&env, "fixed"), id), record.fixed_wasm_hash);
     }
 
@@ -379,6 +412,17 @@ impl Bounty {
             fixed_in_time: fix.map(|f| f.in_time).unwrap_or(false),
             publishable: fixed || env.ledger().sequence() > claim.patch_deadline,
         }
+    }
+
+    /// What an address has been paid for and how many of those findings were fixed.
+    /// An address that was never paid has an empty record.
+    pub fn hunter_record(env: Env, hunter: Address) -> HunterRecord {
+        env.storage().persistent().get(&Key::Hunter(hunter)).unwrap_or_default()
+    }
+
+    /// Ids of the bounties this address was paid for, oldest first.
+    pub fn hunter_bounties(env: Env, hunter: Address) -> Vec<u32> {
+        env.storage().persistent().get(&Key::HunterBounties(hunter)).unwrap_or(Vec::new(&env))
     }
 
     /// The fix proof for a bounty, if one was verified.

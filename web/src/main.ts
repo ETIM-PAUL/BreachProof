@@ -1,6 +1,6 @@
 import { getAddress, requestAccess, signTransaction } from "@stellar/freighter-api";
 import {
-  type BountyView, type Signer, fetchWasmHash, getClaim, getDisclosure, getFix, latestLedger, countdown, listBounties, postBounty, trackClaim, xlmToStroops,
+  type BountyView, type Signer, fetchWasmHash, getClaim, getDisclosure, getFix, getHunter, latestLedger, countdown, listBounties, postBounty, trackClaim, xlmToStroops,
 } from "./chain.ts";
 import { DEMO, EXPLORER_TX, EXPLOIT_IMAGE_ID, NATIVE_XLM_CONTRACT, NETWORK_PASSPHRASE } from "./config.ts";
 
@@ -259,4 +259,48 @@ if (savedTx) {
 }
 
 getAddress().then((r) => { if (!r.error && r.address) { signer = freighterSigner(r.address); $("connect").textContent = short(r.address); } }).catch(() => {});
+async function showHunter(address: string) {
+  const out = $("hunterout");
+  out.replaceChildren();
+  const note = (t: string, cls = "muted") => {
+    const p = document.createElement("p");
+    p.className = cls;
+    p.textContent = t;
+    out.append(p);
+  };
+  try {
+    const h = await getHunter(address);
+    if (h.findings === 0) return note("No paid findings for this address yet.");
+    const card = document.createElement("div");
+    card.className = "card";
+    const kv = document.createElement("div");
+    kv.className = "kv";
+    for (const [k, v] of [
+      ["Address", short(h.address)],
+      ["Findings paid", String(h.findings)],
+      ["Fixes proven", `${h.fixes} (${h.fixesInTime} in time)`],
+      ...h.bounties.map((b) => [`Bounty #${b.id}`, `${Number(b.paid) / 1e7} paid · ledger ${b.claimedAt} · ${b.fixed ? "fix verified" : "awaiting fix"}`]),
+    ]) {
+      const a = document.createElement("span");
+      a.textContent = k;
+      const d = document.createElement("span");
+      d.textContent = v;
+      kv.append(a, d);
+    }
+    card.append(kv);
+    out.append(card);
+  } catch (e) {
+    note((e as Error).message, "err");
+  }
+}
+$<HTMLFormElement>("hunterform").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  void showHunter(input("hunteraddr").value);
+});
+const hunterParam = new URLSearchParams(location.search).get("hunter");
+if (hunterParam) {
+  input("hunteraddr").value = hunterParam;
+  void showHunter(hunterParam);
+}
+
 refreshList();

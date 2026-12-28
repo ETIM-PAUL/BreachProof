@@ -473,6 +473,44 @@ mod claim {
     }
 
     #[test]
+    fn a_hunter_collects_a_public_record_of_paid_findings_and_fixes() {
+        let c = setup();
+        let me = hunter(&c.env);
+        assert_eq!(c.bounty.hunter_record(&me), HunterRecord::default());
+        assert!(c.bounty.hunter_bounties(&me).is_empty());
+
+        second_bounty(&c, CODE);
+        assert!(try_claim_on(&c, 0, &good(&c.env)));
+        let mut other = good(&c.env);
+        other.calls_hash = [0x77; 32];
+        assert!(try_claim_on(&c, 1, &other));
+        assert_eq!(c.bounty.hunter_record(&me), HunterRecord { findings: 2, fixes: 0, fixes_in_time: 0 });
+        assert_eq!(c.bounty.hunter_bounties(&me), soroban_sdk::vec![&c.env, 0u32, 1]);
+
+        // Bounty 0 gets fixed: the credit lands on the hunter who found it.
+        c.env.ledger().set_sequence_number(LEDGER + 50);
+        let mut fix = good(&c.env);
+        fix.ledger_seq = LEDGER + 40;
+        fix.target_wasm_hash = [0x66; 32];
+        fix.broken = false;
+        fix.reason = 0;
+        assert!(try_fix(&c, &fix));
+        assert_eq!(c.bounty.hunter_record(&me), HunterRecord { findings: 2, fixes: 1, fixes_in_time: 1 });
+    }
+
+    #[test]
+    fn a_rejected_claim_or_other_hunters_leave_a_record_alone() {
+        let c = setup();
+        let mut bad = good(&c.env);
+        bad.broken = false;
+        bad.reason = 0;
+        assert!(!try_claim(&c, &bad));
+        assert_eq!(c.bounty.hunter_record(&hunter(&c.env)), HunterRecord::default());
+        let stranger = Address::generate(&c.env);
+        assert_eq!(c.bounty.hunter_record(&stranger).findings, 0);
+    }
+
+    #[test]
     fn every_mismatched_field_is_rejected() {
         let c = setup();
         let mut cases: std::vec::Vec<(&str, PublicResult)> = std::vec::Vec::new();

@@ -291,3 +291,29 @@ export function countdown(d: DisclosureView, now: number): Countdown {
   if (d.publishable || now > d.deadline) return { state: "publishable", text: `deadline passed ${duration(now - d.deadline)} ago` };
   return { state: "embargoed", ledgersLeft: d.deadline - now, text: duration(d.deadline - now) };
 }
+
+export interface HunterView {
+  address: string;
+  findings: number;
+  fixes: number;
+  fixesInTime: number;
+  /** One line per paid bounty, oldest first. */
+  bounties: { id: number; reward: bigint; paid: bigint; claimedAt: number; fixed: boolean }[];
+}
+
+/** Everything the chain says about one hunter address. Works for an address that was never paid (all zeros). */
+export async function getHunter(address: string): Promise<HunterView> {
+  const who = new Address(address.trim()).toScVal();
+  const rec = (await read("hunter_record", who)) as Record<string, any>;
+  const ids = (await read("hunter_bounties", who)) as number[];
+  const bounties = [];
+  for (const id of ids) {
+    const [b, c, f] = await Promise.all([
+      read("get_bounty", nativeToScVal(id, { type: "u32" })) as Promise<Record<string, any>>,
+      getClaim(Number(id)),
+      getFix(Number(id)),
+    ]);
+    bounties.push({ id: Number(id), reward: BigInt(b.reward), paid: c?.paid ?? 0n, claimedAt: c?.claimedAt ?? 0, fixed: !!f });
+  }
+  return { address, findings: Number(rec.findings), fixes: Number(rec.fixes), fixesInTime: Number(rec.fixes_in_time), bounties };
+}
