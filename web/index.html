@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Breachproof — prove the break, get paid, then disclose</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <header>
+      <div class="brand"><span class="mark"></span>Breachproof</div>
+      <div class="wallet">
+        <span id="net">Testnet</span>
+        <button id="connect">Connect Freighter</button>
+      </div>
+    </header>
+    <main>
+      <section class="intro">
+        <h1>Post a bounty</h1>
+        <p>Fund a reward for anyone who can <em>prove</em> your contract breaks its rule. The proof is checked on-chain and pays out automatically. Nothing about the bug is revealed until the hunter is paid.</p>
+      </section>
+
+      <form id="form" autocomplete="off">
+        <div class="grid">
+          <label>Reward (XLM)
+            <input id="reward" value="100" inputmode="decimal" />
+          </label>
+          <label>Rule
+            <select id="rule"><option value="1">Solvency: no theft, no share-price drain</option></select>
+          </label>
+        </div>
+
+        <label>Contract to protect
+          <input id="target" placeholder="C… contract address" spellcheck="false" />
+        </label>
+        <label>Code it must be running <small>(wasm hash, read from the chain)</small>
+          <div class="row">
+            <input id="wasm" placeholder="64 hex characters" spellcheck="false" />
+            <button type="button" id="fetch" class="ghost">Read from chain</button>
+          </div>
+        </label>
+        <label>Token the rule reads balances from
+          <input id="ruleToken" placeholder="C… token contract" spellcheck="false" />
+        </label>
+        <label>Your report key <small>(public key hunters encrypt reports to; make one with <code>breachproof report keygen</code>)</small>
+          <input id="reportKey" placeholder="64 hex characters" spellcheck="false" />
+        </label>
+        <details>
+          <summary>Advanced</summary>
+          <label>Reward token
+            <input id="rewardToken" spellcheck="false" />
+          </label>
+          <label>Accepted prover program (image ID)
+            <input id="image" spellcheck="false" />
+          </label>
+        </details>
+
+        <div class="actions">
+          <button type="button" id="demo" class="ghost">Fill demo vault</button>
+          <button type="submit" id="post">Post bounty</button>
+        </div>
+        <p id="status" role="status"></p>
+      </form>
+
+      <section>
+        <h2>Bounties</h2>
+        <div id="list" class="list"><p class="muted">Loading…</p></div>
+      </section>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
