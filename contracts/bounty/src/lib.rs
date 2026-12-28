@@ -89,10 +89,25 @@ pub trait Verifier {
     fn verify(env: Env, seal: Bytes, image_id: BytesN<32>, journal: BytesN<32>);
 }
 
+/// What a paid claim leaves on-chain. `report_hash` is the sha256 of the
+/// encrypted report the hunter will hand over, so the protocol can check it.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClaimRecord {
+    pub hunter: Address,
+    pub paid: i128,
+    pub report_hash: BytesN<32>,
+    pub calls_hash: BytesN<32>,
+    pub snapshot_hash: BytesN<32>,
+    /// Ledger the claim was paid in.
+    pub claimed_at: u32,
+}
+
 #[contracttype]
 enum Key {
     Verifier,
     MaxAge,
+    Claim(u32),
     NextId,
     Bounty(u32),
 }
@@ -188,8 +203,28 @@ impl Bounty {
         env.storage().persistent().set(&key, &b);
         bump(&env, &key);
         token::Client::new(&env, &b.reward_token).transfer(&env.current_contract_address(), &r.hunter, &b.reward);
+        let record = ClaimRecord {
+            hunter: r.hunter.clone(),
+            paid: b.reward,
+            report_hash: r.report_hash,
+            calls_hash: r.calls_hash,
+            snapshot_hash: r.snapshot_hash,
+            claimed_at: now,
+        };
+        let ckey = Key::Claim(id);
+        env.storage().persistent().set(&ckey, &record);
+        bump(&env, &ckey);
         env.events().publish((Symbol::new(&env, "claimed"), id), (r.hunter, b.reward));
         b.reward
+    }
+
+    /// The record of the paid claim on a bounty, including the hash of the
+    /// encrypted report. Panics if the bounty has not been claimed.
+    pub fn get_claim(env: Env, id: u32) -> ClaimRecord {
+        let key = Key::Claim(id);
+        let c = env.storage().persistent().get(&key).expect("no claim on this bounty");
+        bump(&env, &key);
+        c
     }
 
     pub fn get_bounty(env: Env, id: u32) -> BountyData {

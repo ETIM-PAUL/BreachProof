@@ -102,6 +102,33 @@ enum ReportCmd {
         #[arg(long, default_value = "out/report.enc")]
         out: String,
     },
+    /// Protocol side: check an encrypted report against the hash the hunter
+    /// committed to, then decrypt it. The hash is checked first; a report that
+    /// does not match is never decrypted.
+    Decrypt {
+        /// Secret key file from `report keygen`.
+        #[arg(long)]
+        secret: String,
+        /// The encrypted report the hunter sent.
+        #[arg(long)]
+        report: String,
+        /// Take the committed hash from a proof receipt file...
+        #[arg(long, conflicts_with_all = ["contract", "id"])]
+        receipt: Option<String>,
+        /// ...or from the paid claim recorded on the bounty contract.
+        #[arg(long, requires = "id")]
+        contract: Option<String>,
+        #[arg(long)]
+        id: Option<u32>,
+        /// Stellar CLI identity used to read the contract.
+        #[arg(long, default_value = "bp-hunter")]
+        source: String,
+        #[arg(long, default_value = "testnet")]
+        network: String,
+        /// Write the plaintext here instead of printing it.
+        #[arg(long)]
+        out: Option<String>,
+    },
 }
 
 fn hex32(s: &str, what: &str) -> Result<[u8; 32]> {
@@ -200,6 +227,44 @@ fn main() -> Result<()> {
                 }
                 println!("secret key written to {secret_out} (keep it private)");
                 println!("report key (register this on the bounty): {}", hex::encode(kp.public));
+            }
+            ReportCmd::Decrypt { secret, report: file, receipt, contract, id, source, network, out } => {
+                let expected: [u8; 32] = match (receipt, contract, id) {
+                    (Some(r), None, None) => {
+                        let r: Receipt = serde_json::from_str(&std::fs::read_to_string(&r).with_context(|| format!("reading {r}"))?)
+                            .context("receipt file")?;
+                        let j = hex::decode(&r.journal).context("journal is not hex")?;
+                        PublicResult::decode(&j).map_err(|e| anyhow::anyhow!("journal does not decode: {e:?}"))?.report_hash
+                    }
+                    (None, Some(c), Some(id)) => {
+                        let o = Command::new("stellar")
+                            .args(["contract", "invoke", "--id", &c, "--source", &source, "--network", &network, "--", "get_claim", "--id", &id.to_string()])
+                            .output()
+                            .context("could not run the stellar CLI")?;
+                        ensure!(o.status.success(), "could not read the claim: {}", String::from_utf8_lossy(&o.stderr));
+                        let v: serde_json::Value = serde_json::from_slice(&o.stdout).context("unexpected claim output")?;
+                        hex32(v["report_hash"].as_str().context("claim has no report_hash")?, "report_hash")?
+                    }
+                    _ => bail!("give either --receipt, or --contract with --id"),
+                };
+                let blob = std::fs::read(&file).with_context(|| format!("reading {file}"))?;
+                let got = report::report_hash(&blob);
+                ensure!(
+                    got == expected,
+                    "report does not match the proof: it hashes to {} but the proof commits to {}. Not decrypting.",
+                    hex::encode(got),
+                    hex::encode(expected)
+                );
+                println!("hash matches the proof: {}", hex::encode(got));
+                let key = hex32(&std::fs::read_to_string(&secret).with_context(|| format!("reading {secret}"))?, "secret key")?;
+                let plain = report::decrypt(&key, &blob).map_err(anyhow::Error::from)?;
+                match out {
+                    Some(o) => {
+                        std::fs::write(&o, &plain)?;
+                        println!("report written to {o}");
+                    }
+                    None => println!("---\n{}", String::from_utf8_lossy(&plain)),
+                }
             }
             ReportCmd::Encrypt { report: file, key, out } => {
                 let blob = report::encrypt(&hex32(&key, "key")?, &std::fs::read(&file).with_context(|| format!("reading {file}"))?);

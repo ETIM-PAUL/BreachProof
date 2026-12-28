@@ -335,4 +335,28 @@ mod claim {
         let junk = Bytes::from_slice(&c.env, &[1, 2, 3]);
         assert!(c.bounty.try_claim(&0, &seal(&c.env, &junk), &junk).is_err());
     }
+
+    #[test]
+    fn a_paid_claim_records_the_report_hash_for_the_protocol() {
+        let c = setup();
+        assert!(c.bounty.try_get_claim(&0).is_err(), "no record before a claim");
+        let j = journal(&c.env, &good(&c.env));
+        c.bounty.claim(&0, &seal(&c.env, &j), &j);
+        let rec = c.bounty.get_claim(&0);
+        assert_eq!(rec.hunter, hunter(&c.env));
+        assert_eq!(rec.paid, 600);
+        assert_eq!(rec.report_hash.to_array(), [8; 32]);
+        assert_eq!(rec.calls_hash.to_array(), [7; 32]);
+        assert_eq!(rec.snapshot_hash.to_array(), [6; 32]);
+        assert_eq!(rec.claimed_at, LEDGER);
+    }
+
+    #[test]
+    fn a_rejected_claim_leaves_no_record() {
+        let c = setup();
+        let mut r = good(&c.env);
+        r.rule_id = 2;
+        assert!(!try_claim(&c, &r));
+        assert!(c.bounty.try_get_claim(&0).is_err());
+    }
 }
