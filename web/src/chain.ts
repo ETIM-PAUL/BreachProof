@@ -228,3 +228,19 @@ export async function getClaim(id: number): Promise<ClaimRecordView | null> {
     return null;
   }
 }
+
+export interface FixRecordView {
+  fixedWasmHash: string;
+  verifiedAt: number;
+}
+
+/** The verified fix on a bounty, or null when none was proven (or the contract predates fixes). */
+export async function getFix(id: number): Promise<FixRecordView | null> {
+  try {
+    const f = (await read("get_fix", nativeToScVal(id, { type: "u32" }))) as Record<string, any> | null | undefined;
+    if (!f) return null;
+    return { fixedWasmHash: bytesToHex(Uint8Array.from(f.fixed_wasm_hash)), verifiedAt: Number(f.verified_at) };
+  } catch {
+    return null;
+  }
+}

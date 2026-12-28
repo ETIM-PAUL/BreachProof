@@ -1,6 +1,6 @@
 import { getAddress, requestAccess, signTransaction } from "@stellar/freighter-api";
 import {
-  type BountyView, type Signer, fetchWasmHash, getClaim, listBounties, postBounty, trackClaim, xlmToStroops,
+  type BountyView, type Signer, fetchWasmHash, getClaim, getFix, listBounties, postBounty, trackClaim, xlmToStroops,
 } from "./chain.ts";
 import { DEMO, EXPLORER_TX, EXPLOIT_IMAGE_ID, NATIVE_XLM_CONTRACT, NETWORK_PASSPHRASE } from "./config.ts";
 
@@ -169,6 +169,18 @@ function card(b: BountyView): HTMLElement {
     getClaim(b.id).then((c) => {
       if (!c) return;
       for (const [k, v] of [["Paid to", short(c.hunter)], ["Report hash", short(c.reportHash)], ["Claimed at", `ledger ${c.claimedAt}`]]) {
+        const a = document.createElement("span");
+        a.textContent = k;
+        const d = document.createElement("span");
+        d.textContent = v;
+        kv.append(a, d);
+      }
+    });
+    getFix(b.id).then((f) => {
+      pill.textContent = f ? "Paid · fix verified" : "Paid · awaiting fix";
+      pill.classList.toggle("fixed", !!f);
+      if (!f) return;
+      for (const [k, v] of [["Patched code", short(f.fixedWasmHash)], ["Fix verified at", `ledger ${f.verifiedAt}`]]) {
         const a = document.createElement("span");
         a.textContent = k;
         const d = document.createElement("span");

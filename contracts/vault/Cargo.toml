@@ -8,6 +8,10 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# The fixed build: both planted bugs patched.
+patched = []
+
 [dependencies]
 soroban-sdk = { workspace = true }
 

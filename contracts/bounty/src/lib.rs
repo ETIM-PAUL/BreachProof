@@ -142,8 +142,19 @@ pub struct ClaimRecord {
     pub paused: bool,
 }
 
+/// Proof that the exploit no longer works on the patched target.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FixRecord {
+    /// Code hash of the patched target the exploit was replayed against.
+    pub fixed_wasm_hash: BytesN<32>,
+    pub snapshot_hash: BytesN<32>,
+    pub verified_at: u32,
+}
+
 #[contracttype]
 enum Key {
+    Fix(u32),
     Verifier,
     MaxAge,
     Claim(u32),
@@ -288,6 +299,51 @@ impl Bounty {
         bump(&env, &ckey);
         env.events().publish((Symbol::new(&env, "claimed"), id), (r.hunter, paid));
         paid
+    }
+
+    /// Prove the fix. After a bounty was paid and the target patched, anyone may submit
+    /// a proof that the same call sequence now leaves the rule intact on the new code.
+    /// The proof must come from a snapshot taken after the claim, and the target's code
+    /// hash must differ from the one that was exploited. Returns nothing; read `get_fix`.
+    pub fn verify_fix(env: Env, id: u32, seal: Bytes, journal: Bytes) {
+        let b: BountyData = env.storage().persistent().get(&Key::Bounty(id)).expect("no such bounty");
+        assert!(b.status == Status::Paid, "bounty not claimed");
+        let claim: ClaimRecord = env.storage().persistent().get(&Key::Claim(id)).expect("no claim on this bounty");
+        assert!(!env.storage().persistent().has(&Key::Fix(id)), "fix already verified");
+
+        let r = decode(&env, &journal);
+        assert!(r.network_id == env.ledger().network_id(), "wrong network");
+        assert!(r.rule_id == b.rule_id, "rule mismatch");
+        assert!(r.target_contract == b.target_contract, "target contract mismatch");
+        assert!(r.token_contract == b.rule_token, "rule token mismatch");
+        assert!(!r.broken, "the exploit still works");
+        assert!(r.calls_hash == claim.calls_hash, "not the claimed exploit");
+        assert!(r.target_wasm_hash != b.target_wasm_hash, "target code has not changed");
+        assert!(r.ledger_seq > claim.claimed_at, "snapshot is from before the claim");
+        let now = env.ledger().sequence();
+        let max_age: u32 = env.storage().instance().get(&Key::MaxAge).unwrap_or(0);
+        assert!(r.ledger_seq <= now, "snapshot is from the future");
+        assert!(now - r.ledger_seq <= max_age, "snapshot too old");
+
+        let digest: BytesN<32> = env.crypto().sha256(&journal).into();
+        let verifier: Address = env.storage().instance().get(&Key::Verifier).unwrap();
+        VerifierClient::new(&env, &verifier).verify(&seal, &b.image_id, &digest);
+
+        let record = FixRecord { fixed_wasm_hash: r.target_wasm_hash, snapshot_hash: r.snapshot_hash, verified_at: now };
+        let key = Key::Fix(id);
+        env.storage().persistent().set(&key, &record);
+        bump(&env, &key);
+        env.events().publish((Symbol::new(&env, "fixed"), id), record.fixed_wasm_hash);
+    }
+
+    /// The fix proof for a bounty, if one was verified.
+    pub fn get_fix(env: Env, id: u32) -> Option<FixRecord> {
+        let key = Key::Fix(id);
+        let f: Option<FixRecord> = env.storage().persistent().get(&key);
+        if f.is_some() {
+            bump(&env, &key);
+        }
+        f
     }
 
     /// The record of the paid claim on a bounty, including the hash of the

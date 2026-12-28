@@ -52,6 +52,9 @@ enum Cmd {
         /// Only run the native check; do not prove.
         #[arg(long)]
         dry_run: bool,
+        /// Prove the fix: the exploit should now fail on the patched target. Use with `submit --fix`.
+        #[arg(long)]
+        fix: bool,
         /// Repository root, where docker/prove-exploit.sh lives.
         #[arg(long, default_value = ".")]
         root: String,
@@ -81,6 +84,9 @@ enum Cmd {
         /// Check the receipt and print what would be sent, without sending.
         #[arg(long)]
         dry_run: bool,
+        /// The receipt proves a fix (see `prove --fix`): verify it on the paid bounty instead of claiming.
+        #[arg(long)]
+        fix: bool,
     },
 }
 
@@ -171,7 +177,7 @@ fn main() -> Result<()> {
             println!("snapshot written to {out}");
             println!("  ledger {}  entries {}  hash {}", s.ledger_seq, s.entries.len(), hex::encode(s.hash()));
         }
-        Cmd::Prove { snapshot, calls, rule, out, report, local, dry_run, root } => {
+        Cmd::Prove { snapshot, calls, rule, out, report, local, dry_run, fix, root } => {
             // Run the exploit natively first: it takes seconds and tells the
             // hunter whether proving (slow) is worth starting.
             let snap = load_snapshot(&snapshot)?;
@@ -199,8 +205,15 @@ fn main() -> Result<()> {
             } else {
                 println!("warning: no --report given; the proof commits to a placeholder, not a report");
             }
-            if result.verdict == Verdict::Holds {
-                bail!("the rule holds for these calls; there is nothing to prove");
+            if result.reverted > 0 {
+                println!("{} of {} call(s) were refused by the target and changed nothing", result.reverted, result.results.len());
+            }
+            if fix {
+                if result.verdict != Verdict::Holds {
+                    bail!("the exploit still breaks the rule on this snapshot; the fix is not done");
+                }
+            } else if result.verdict == Verdict::Holds {
+                bail!("the rule holds for these calls; there is nothing to prove (use --fix to prove a patch)");
             }
             if dry_run {
                 return Ok(());
@@ -283,28 +296,33 @@ fn main() -> Result<()> {
                 println!("report hash: {}", hex::encode(report::report_hash(&blob)));
             }
         },
-        Cmd::Submit { contract, id, receipt, source, network, report, dry_run } => {
+        Cmd::Submit { contract, id, receipt, source, network, report, dry_run, fix } => {
             let r: Receipt = serde_json::from_str(&std::fs::read_to_string(&receipt).with_context(|| format!("reading {receipt}"))?)
                 .context("receipt file")?;
             let journal = hex::decode(&r.journal).context("journal is not hex")?;
             let p = PublicResult::decode(&journal).map_err(|e| anyhow::anyhow!("journal does not decode: {e:?}"))?;
-            ensure!(p.broken, "the proof says the rule holds; the vault would reject it");
+            if fix {
+                ensure!(!p.broken, "the proof says the rule is still broken; it does not prove a fix");
+            } else {
+                ensure!(p.broken, "the proof says the rule holds; the vault would reject it (use --fix for a fix proof)");
+            }
+            let function = if fix { "verify_fix" } else { "claim" };
             if let Some(f) = &report {
                 let h = report::report_hash(&std::fs::read(f).with_context(|| format!("reading {f}"))?);
                 ensure!(h == p.report_hash, "{f} is not the report this proof commits to");
                 println!("report {f} matches the hash in the proof");
             }
-            println!("proof: rule {} broken, snapshot ledger {}, hunter key {}", p.rule_id, p.ledger_seq, hex::encode(&p.hunter[..6]));
+            println!("proof: rule {} {}, snapshot ledger {}, hunter key {}", p.rule_id, if p.broken { "broken" } else { "holds" }, p.ledger_seq, hex::encode(&p.hunter[..6]));
             let args = [
                 "contract", "invoke", "--id", &contract, "--source", &source, "--network", &network, "--",
-                "claim", "--id", &id.to_string(), "--seal", &r.seal, "--journal", &r.journal,
+                function, "--id", &id.to_string(), "--seal", &r.seal, "--journal", &r.journal,
             ];
             if dry_run {
-                println!("would run: stellar contract invoke ... claim --id {id} (seal {} bytes, journal {} bytes)", r.seal.len() / 2, journal.len());
+                println!("would run: stellar contract invoke ... {function} --id {id} (seal {} bytes, journal {} bytes)", r.seal.len() / 2, journal.len());
                 return Ok(());
             }
             let status = Command::new("stellar").args(args).status().context("could not run the stellar CLI")?;
-            ensure!(status.success(), "claim was rejected (see the error above)");
+            ensure!(status.success(), "{function} was rejected (see the error above)");
         }
     }
     Ok(())

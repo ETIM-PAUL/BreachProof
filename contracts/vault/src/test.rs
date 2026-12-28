@@ -37,6 +37,7 @@ fn normal_use_pays_back_exactly() {
     assert_eq!(c.token.balance(&alice), 1_000);
 }
 
+#[cfg(not(feature = "patched"))]
 #[test]
 fn bug1_anyone_can_withdraw_for_someone_else() {
     let c = setup();
@@ -56,6 +57,7 @@ fn bug1_anyone_can_withdraw_for_someone_else() {
     assert_eq!(c.vault.balance(&victim), 0);
 }
 
+#[cfg(not(feature = "patched"))]
 #[test]
 fn bug2_rounding_up_mints_more_value_than_paid() {
     let c = setup();
@@ -76,6 +78,34 @@ fn bug2_rounding_up_mints_more_value_than_paid() {
     // The loss lands on Alice.
     let alice_out = c.vault.withdraw(&alice, &1_000, &alice);
     assert!(alice_out < 10_000, "alice got {alice_out}");
+}
+
+#[cfg(feature = "patched")]
+#[test]
+fn patched_withdraw_needs_the_owners_signature() {
+    let c = setup();
+    let victim = Address::generate(&c.env);
+    let attacker = Address::generate(&c.env);
+    c.mint.mint(&victim, &1_000);
+    c.vault.deposit(&victim, &1_000);
+    c.env.mock_auths(&[]);
+    assert!(c.vault.try_withdraw(&victim, &1_000, &attacker).is_err());
+    assert_eq!(c.vault.balance(&victim), 1_000);
+}
+
+#[cfg(feature = "patched")]
+#[test]
+fn patched_deposit_rounds_down() {
+    let c = setup();
+    let alice = Address::generate(&c.env);
+    let attacker = Address::generate(&c.env);
+    let donor = Address::generate(&c.env);
+    c.mint.mint(&alice, &1_000);
+    c.vault.deposit(&alice, &1_000);
+    c.mint.mint(&donor, &9_000);
+    c.token.transfer(&donor, &c.vault.address, &9_000);
+    c.mint.mint(&attacker, &11);
+    assert_eq!(c.vault.deposit(&attacker, &11), 1);
 }
 
 mod pause {

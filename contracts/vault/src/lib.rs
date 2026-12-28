@@ -8,7 +8,7 @@
 //! Emergency stop: the admin can name a guardian (for example the bounty vault)
 //! that may `pause()` deposits and withdrawals. Only the admin can `unpause()`.
 #![no_std]
-use soroban_sdk::{contract, contractimpl, contracttype, token, Address, Env};
+use soroban_sdk::{contract, contractimpl, contracttype, token, Address, BytesN, Env};
 
 #[contracttype]
 enum Key {
@@ -55,6 +55,12 @@ impl Vault {
         env.storage().instance().set(&Key::Admin, &admin);
     }
 
+    /// Admin only: switch to patched code. The state stays as it is.
+    pub fn upgrade(env: Env, new_wasm_hash: BytesN<32>) {
+        admin(&env).require_auth();
+        env.deployer().update_current_contract_wasm(new_wasm_hash);
+    }
+
     /// Admin only: choose who may pause the vault in an emergency.
     pub fn set_guardian(env: Env, guardian: Address) {
         admin(&env).require_auth();
@@ -94,7 +100,11 @@ impl Vault {
             amount
         } else {
             // BUG 2: rounds up. Correct: amount * total / assets.
-            (amount * total + assets - 1) / assets
+            #[cfg(not(feature = "patched"))]
+            let minted = (amount * total + assets - 1) / assets;
+            #[cfg(feature = "patched")]
+            let minted = amount * total / assets;
+            minted
         };
         token.transfer(&user, &env.current_contract_address(), &amount);
         set_shares(&env, &user, shares_of(&env, &user) + shares);
@@ -105,6 +115,8 @@ impl Vault {
     /// Burn `shares` of `user` and send the tokens to `to`. Returns tokens paid.
     pub fn withdraw(env: Env, user: Address, shares: i128, to: Address) -> i128 {
         // BUG 1: missing `user.require_auth();`
+        #[cfg(feature = "patched")]
+        user.require_auth();
         assert!(!is_paused(&env), "vault is paused");
         let held = shares_of(&env, &user);
         assert!(shares > 0 && shares <= held, "bad share amount");

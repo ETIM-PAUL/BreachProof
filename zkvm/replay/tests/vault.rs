@@ -68,8 +68,11 @@ fn a_call_that_needs_the_victims_signature_is_rejected() {
     v["calls"][0]["function"] = "deposit".into();
     let victim = v["calls"][0]["args"][0].clone();
     v["calls"][0]["args"] = serde_json::json!([victim, "i128:1"]);
-    let err = replay(&input(&v.to_string())).unwrap_err();
-    assert!(err.contains("signature"), "{err}");
+    // The target refuses the call: it is recorded as reverted and changes nothing.
+    let out = replay(&input(&v.to_string())).unwrap();
+    assert_eq!(out.reverted, 1);
+    assert_eq!(out.verdict, Verdict::Holds);
+    assert!(out.changes.is_empty());
 }
 
 #[test]
@@ -81,7 +84,60 @@ fn a_different_snapshot_is_refused() {
 
 #[test]
 fn withdrawing_more_than_held_fails() {
-    assert!(replay(&input(&MISSING_AUTH.replace("80000", "80001"))).is_err());
+    let out = replay(&input(&MISSING_AUTH.replace("80000", "80001"))).unwrap();
+    assert_eq!(out.reverted, 1);
+    assert_eq!(out.verdict, Verdict::Holds);
+}
+
+/// The snapshot with the vault's code swapped for `wasm`, as after an upgrade.
+fn upgraded(wasm: &[u8]) -> Snapshot {
+    use sha2::{Digest, Sha256};
+    use stellar_xdr::{ContractExecutable, Hash, LedgerKey, ScVal, WriteXdr};
+    let new_hash: [u8; 32] = Sha256::digest(wasm).into();
+    let mut snap = snapshot();
+    for e in &mut snap.entries {
+        match LedgerEntryData::from_xdr(&e.data, Limits::none()).unwrap() {
+            LedgerEntryData::ContractCode(mut c) => {
+                c.hash = Hash(new_hash);
+                c.code = wasm.to_vec().try_into().unwrap();
+                e.data = LedgerEntryData::ContractCode(c).to_xdr(Limits::none()).unwrap();
+                e.key = LedgerKey::ContractCode(stellar_xdr::LedgerKeyContractCode { hash: Hash(new_hash) }).to_xdr(Limits::none()).unwrap();
+            }
+            LedgerEntryData::ContractData(mut cd) => {
+                if let ScVal::ContractInstance(i) = &mut cd.val {
+                    if matches!(i.executable, ContractExecutable::Wasm(_)) {
+                        i.executable = ContractExecutable::Wasm(Hash(new_hash));
+                        e.data = LedgerEntryData::ContractData(cd).to_xdr(Limits::none()).unwrap();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    snap
+}
+
+fn input_on(snapshot: Snapshot, calls_json: &str) -> ReplayInput {
+    ReplayInput { expected_snapshot_hash: snapshot.hash(), ..ReplayInput { snapshot, ..input(calls_json) } }
+}
+
+const PATCHED: &[u8] = include_bytes!("../../../fixtures/vault-patched.wasm");
+
+#[test]
+fn the_missing_auth_exploit_has_no_effect_on_the_patched_vault() {
+    let before = replay(&input(MISSING_AUTH)).unwrap();
+    let out = replay(&input_on(upgraded(PATCHED), MISSING_AUTH)).unwrap();
+    assert_eq!(out.verdict, Verdict::Holds);
+    assert_eq!(out.reverted, 1);
+    assert_eq!(out.calls_hash, before.calls_hash, "same exploit, same call hash");
+    assert_ne!(out.target_wasm_hash, before.target_wasm_hash, "new code");
+    assert!(!out.public().broken);
+}
+
+#[test]
+fn the_rounding_exploit_has_no_effect_on_the_patched_vault() {
+    let out = replay(&input_on(upgraded(PATCHED), ROUNDING)).unwrap();
+    assert_eq!(out.verdict, Verdict::Holds);
 }
 
 #[test]

@@ -348,6 +348,72 @@ mod claim {
         assert!(try_claim(&c, &good(&c.env)));
     }
 
+    const FIXED_CODE: [u8; 32] = [0x66; 32];
+
+    /// A claimed bounty, then a "holds" journal for the same exploit on patched code.
+    fn claimed_then_fixed() -> (Ctx<'static>, PublicResult) {
+        let c = setup();
+        let j = journal(&c.env, &good(&c.env));
+        c.bounty.claim(&0, &seal(&c.env, &j), &j);
+        c.env.ledger().set_sequence_number(LEDGER + 50);
+        let mut fix = good(&c.env);
+        fix.ledger_seq = LEDGER + 40;
+        fix.target_wasm_hash = FIXED_CODE;
+        fix.broken = false;
+        fix.reason = 0;
+        fix.damage = 0;
+        fix.damage_reference = 0;
+        (c, fix)
+    }
+
+    fn try_fix(c: &Ctx, r: &PublicResult) -> bool {
+        let j = journal(&c.env, r);
+        c.bounty.try_verify_fix(&0, &seal(&c.env, &j), &j).is_ok()
+    }
+
+    #[test]
+    fn a_proof_that_the_exploit_fails_on_new_code_marks_the_bounty_fixed() {
+        let (c, fix) = claimed_then_fixed();
+        assert!(c.bounty.get_fix(&0).is_none());
+        assert!(try_fix(&c, &fix));
+        let f = c.bounty.get_fix(&0).unwrap();
+        assert_eq!(f.fixed_wasm_hash, BytesN::from_array(&c.env, &FIXED_CODE));
+        assert_eq!(f.verified_at, LEDGER + 50);
+        // Only once.
+        assert!(!try_fix(&c, &fix));
+    }
+
+    #[test]
+    fn a_fix_proof_is_refused_unless_it_is_the_same_exploit_on_new_code_after_the_claim() {
+        let (c, fix) = claimed_then_fixed();
+        let mut cases: std::vec::Vec<(&str, PublicResult)> = std::vec::Vec::new();
+        let mut r = fix.clone(); r.broken = true; r.reason = 1; cases.push(("still broken", r));
+        let mut r = fix.clone(); r.calls_hash = [0x11; 32]; cases.push(("different exploit", r));
+        let mut r = fix.clone(); r.target_wasm_hash = CODE; cases.push(("code unchanged", r));
+        let mut r = fix.clone(); r.ledger_seq = LEDGER - 5; cases.push(("before the claim", r));
+        let mut r = fix.clone(); r.target_contract = [0xEE; 32]; cases.push(("other contract", r));
+        let mut r = fix.clone(); r.rule_id = 2; cases.push(("other rule", r));
+        for (name, r) in cases {
+            assert!(!try_fix(&c, &r), "{name} was accepted");
+        }
+        assert!(c.bounty.get_fix(&0).is_none());
+    }
+
+    #[test]
+    fn a_fix_needs_a_paid_bounty_and_a_valid_proof() {
+        let c = setup();
+        let mut fix = good(&c.env);
+        fix.broken = false;
+        fix.reason = 0;
+        fix.target_wasm_hash = FIXED_CODE;
+        assert!(!try_fix(&c, &fix), "open bounty");
+        let (c, fix) = claimed_then_fixed();
+        let j = journal(&c.env, &fix);
+        let mut bad = seal(&c.env, &j);
+        bad.set(0, 0xFF);
+        assert!(c.bounty.try_verify_fix(&0, &bad, &j).is_err());
+    }
+
     #[test]
     fn every_mismatched_field_is_rejected() {
         let c = setup();

@@ -78,6 +78,8 @@ pub struct ReplayOutput {
     pub report_hash: [u8; 32],
     /// `ScVal` XDR returned by each call.
     pub results: Vec<Vec<u8>>,
+    /// Calls the target refused (failed, or needed another address's signature). They changed nothing.
+    pub reverted: u32,
     /// Entries whose data changed, sorted by key.
     pub changes: Vec<Change>,
 }
@@ -207,6 +209,7 @@ pub fn replay(input: &ReplayInput) -> Result<ReplayOutput, String> {
     };
 
     let mut results = Vec::new();
+    let mut reverted = 0u32;
     let mut signers = std::collections::BTreeSet::new();
     for (i, call) in input.calls.iter().enumerate() {
         let host_fn = HostFunction::from_xdr(&call.host_fn, Limits::none()).map_err(|e| format!("call {i}: {e}"))?;
@@ -226,14 +229,18 @@ pub fn replay(input: &ReplayInput) -> Result<ReplayOutput, String> {
         )
         .map_err(|e| format!("call {i}: host error: {e:?}"))?;
 
-        // The hunter can only sign as the transaction source. Any other address
-        // that had to authorize is a signature the exploit does not have.
-        for a in &res.auth {
-            if !matches!(a.credentials, SorobanCredentials::SourceAccount) {
-                return Err(format!("call {i} needs a signature from another address"));
+        // The hunter can only sign as the transaction source. A call that needs a
+        // signature from any other address, or that fails, has no effect: the target
+        // refused it. That is what a fixed contract does to an old exploit.
+        let needs_other_signature = res.auth.iter().any(|a| !matches!(a.credentials, SorobanCredentials::SourceAccount));
+        let value = match res.invoke_result {
+            Ok(v) if !needs_other_signature => v,
+            _ => {
+                reverted += 1;
+                results.push(Vec::new());
+                continue;
             }
-        }
-        let value = res.invoke_result.map_err(|e| format!("call {i} failed: {e:?}"))?;
+        };
         results.push(value.to_xdr(Limits::none()).map_err(|e| e.to_string())?);
 
         for ch in res.ledger_changes {
@@ -296,6 +303,7 @@ pub fn replay(input: &ReplayInput) -> Result<ReplayOutput, String> {
         hunter,
         report_hash: input.report_hash,
         results,
+        reverted,
         changes,
     })
 }
