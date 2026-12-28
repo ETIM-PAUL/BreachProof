@@ -584,6 +584,172 @@ mod claim {
         assert!(paid > 0 && paid < big / 10);
     }
 
+    /// The negative suite: every way a claim should fail, each checked to leave the
+    /// bounty open and the escrow untouched.
+    mod negative {
+        use super::*;
+
+        fn assert_untouched(c: &Ctx, id: u32) {
+            assert_eq!(c.bounty.get_bounty(&id).status, Status::Open);
+            assert!(c.bounty.try_get_claim(&id).is_err(), "a rejected claim left a record");
+            assert_eq!(c.token.balance(&hunter(&c.env)), 0, "money moved");
+        }
+
+        fn claim_with(c: &Ctx, id: u32, seal: &Bytes, journal: &Bytes) -> bool {
+            c.bounty.try_claim(&id, seal, journal).is_ok()
+        }
+
+        #[test]
+        fn a_proof_from_another_prover_program_is_rejected() {
+            let c = setup();
+            let j = journal(&c.env, &good(&c.env));
+            let digest: BytesN<32> = c.env.crypto().sha256(&j).into();
+            let mut other = Bytes::from_array(&c.env, &[0xAB; 32]);
+            other.extend_from_array(&digest.to_array());
+            assert!(!claim_with(&c, 0, &other, &j));
+            assert_untouched(&c, 0);
+        }
+
+        #[test]
+        fn a_proof_of_the_wrong_code_is_rejected() {
+            let c = setup();
+            let mut r = good(&c.env);
+            r.target_wasm_hash = [0xEE; 32];
+            assert!(!try_claim(&c, &r));
+            assert_untouched(&c, 0);
+        }
+
+        #[test]
+        fn an_old_snapshot_is_rejected_and_the_last_valid_ledger_is_accepted() {
+            let c = setup();
+            let mut old = good(&c.env);
+            old.ledger_seq = LEDGER - 101; // window is 100 ledgers
+            assert!(!try_claim(&c, &old));
+            assert_untouched(&c, 0);
+            let mut edge = good(&c.env);
+            edge.ledger_seq = LEDGER - 100;
+            assert!(try_claim(&c, &edge));
+        }
+
+        #[test]
+        fn a_snapshot_from_the_future_is_rejected() {
+            let c = setup();
+            let mut r = good(&c.env);
+            r.ledger_seq = LEDGER + 1;
+            assert!(!try_claim(&c, &r));
+            assert_untouched(&c, 0);
+        }
+
+        #[test]
+        fn a_replayed_proof_pays_nothing_the_second_time() {
+            let c = setup();
+            second_bounty(&c, CODE);
+            let j = journal(&c.env, &good(&c.env));
+            let s = seal(&c.env, &j);
+            assert!(claim_with(&c, 0, &s, &j));
+            let paid = c.token.balance(&hunter(&c.env));
+            assert!(!claim_with(&c, 0, &s, &j), "same bounty");
+            assert!(!claim_with(&c, 1, &s, &j), "another bounty");
+            assert_eq!(c.token.balance(&hunter(&c.env)), paid);
+            assert_eq!(c.bounty.get_bounty(&1).status, Status::Open);
+        }
+
+        #[test]
+        fn changing_the_hunter_in_a_valid_journal_breaks_the_proof() {
+            let c = setup();
+            let j = journal(&c.env, &good(&c.env));
+            let s = seal(&c.env, &j);
+            let mut thief = good(&c.env);
+            thief.hunter = [0x66; 32];
+            let tj = journal(&c.env, &thief);
+            assert!(!claim_with(&c, 0, &s, &tj), "a copied seal does not carry over to a journal naming someone else");
+            assert_untouched(&c, 0);
+        }
+
+        #[test]
+        fn whoever_submits_a_proof_only_ever_pays_the_hunter_inside_it() {
+            let c = setup();
+            let thief = Address::generate(&c.env);
+            let j = journal(&c.env, &good(&c.env));
+            c.bounty.claim(&0, &seal(&c.env, &j), &j);
+            assert_eq!(c.token.balance(&thief), 0);
+            assert_eq!(c.token.balance(&hunter(&c.env)), 600);
+        }
+
+        #[test]
+        fn inflating_the_proven_damage_breaks_the_proof() {
+            let c = setup();
+            let mut small = good(&c.env);
+            small.damage = 1_000; // a tiny drain: lowest tier
+            let j = journal(&c.env, &small);
+            let s = seal(&c.env, &j);
+            let mut inflated = small.clone();
+            inflated.damage = 1_300_000; // claim the top tier with the same seal
+            assert!(!claim_with(&c, 0, &s, &journal(&c.env, &inflated)));
+            assert_untouched(&c, 0);
+        }
+
+        #[test]
+        fn swapping_the_report_hash_breaks_the_proof() {
+            let c = setup();
+            let j = journal(&c.env, &good(&c.env));
+            let s = seal(&c.env, &j);
+            let mut other = good(&c.env);
+            other.report_hash = [0x12; 32];
+            assert!(!claim_with(&c, 0, &s, &journal(&c.env, &other)));
+            assert_untouched(&c, 0);
+        }
+
+        #[test]
+        fn a_rule_that_holds_cannot_claim() {
+            let c = setup();
+            let mut r = good(&c.env);
+            r.broken = false;
+            r.reason = 0;
+            r.damage = 0;
+            r.damage_reference = 0;
+            assert!(!try_claim(&c, &r));
+            assert_untouched(&c, 0);
+        }
+
+        #[test]
+        fn a_claim_on_the_wrong_network_is_rejected() {
+            let c = setup();
+            let mut r = good(&c.env);
+            r.network_id = [0x01; 32];
+            assert!(!try_claim(&c, &r));
+            assert_untouched(&c, 0);
+        }
+
+        #[test]
+        fn a_fix_proof_cannot_be_replayed_or_claimed_before_a_payout() {
+            let c = setup();
+            let mut fix = good(&c.env);
+            fix.broken = false;
+            fix.reason = 0;
+            fix.target_wasm_hash = [0x66; 32];
+            assert!(!try_fix(&c, &fix), "no payout yet");
+            let (c, fix) = claimed_then_fixed();
+            assert!(try_fix(&c, &fix));
+            assert!(!try_fix(&c, &fix), "replay");
+        }
+
+        #[test]
+        fn malformed_journals_are_rejected() {
+            let c = setup();
+            let good_j = journal(&c.env, &good(&c.env));
+            let s = seal(&c.env, &good_j);
+            let short = good_j.slice(..301);
+            assert!(!claim_with(&c, 0, &seal(&c.env, &short), &short));
+            let mut bad_magic = good(&c.env).encode();
+            bad_magic[0] = b'X';
+            let bm = Bytes::from_slice(&c.env, &bad_magic);
+            assert!(!claim_with(&c, 0, &seal(&c.env, &bm), &bm));
+            assert!(!claim_with(&c, 0, &s, &Bytes::new(&c.env)));
+            assert_untouched(&c, 0);
+        }
+    }
+
     #[test]
     fn every_mismatched_field_is_rejected() {
         let c = setup();

@@ -1,0 +1,35 @@
+name: tests
+on: [push, pull_request]
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.0"
+          targets: wasm32v1-none
+      - uses: Swatinem/rust-cache@v2
+      # Contracts, the journal format, the replay engine with its rule tests and the
+      # negative claim suite. The zkVM guest and prover are built in the container (phase 33).
+      - run: cargo test -p vault --features patched
+      - run: cargo test -p bounty -p vault -p public-result -p report -p snapshot -p breachproof-cli
+      - run: cargo test -p replay --features callfile
+      - run: cargo build -p bounty -p vault --release --target wasm32v1-none
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npx tsx scripts/test-countdown.ts
+      - run: npx tsx scripts/test-timeline.ts
+      - run: npx vite build

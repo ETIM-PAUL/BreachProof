@@ -170,3 +170,29 @@ fn nothing_is_measured_when_the_rule_holds() {
     let out = replay(&input(NORMAL)).unwrap();
     assert_eq!((out.damage, out.damage_reference), (0, 0));
 }
+
+#[test]
+fn a_tampered_snapshot_entry_is_refused() {
+    // Change one byte of one entry: the hash the proof is bound to no longer matches.
+    let mut i = input(MISSING_AUTH);
+    let e = i.snapshot.entries.iter_mut().find(|e| e.data.len() > 40).unwrap();
+    let last = e.data.len() - 1;
+    e.data[last] ^= 1;
+    assert!(replay(&i).unwrap_err().contains("expected hash"));
+}
+
+#[test]
+fn calls_signed_by_two_different_accounts_are_refused() {
+    let mut v: serde_json::Value = serde_json::from_str(MISSING_AUTH).unwrap();
+    let first = v["calls"][0].clone();
+    v["calls"] = serde_json::json!([first]);
+    let one = callfile::parse(&v.to_string()).unwrap();
+    let mut two = callfile::parse(&v.to_string()).unwrap();
+    // A second call from the victim's account as transaction source.
+    v["source"] = "GB4HQ5YBGP7LF4VKGPRTF7RAB6KPQUFT27AQHEDPYVAUHTA2XL4YNM72".into();
+    two.extend(callfile::parse(&v.to_string()).unwrap());
+    let mut i = input(MISSING_AUTH);
+    i.calls = two;
+    assert!(replay(&i).unwrap_err().contains("one source account"));
+    assert_eq!(one.len(), 1);
+}
