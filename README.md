@@ -1,0 +1,160 @@
+# Breachproof
+
+**Prove the break, get paid, then disclose: bug bounties on Stellar without trust on either side.**
+
+A protocol escrows a reward in a Soroban contract and picks a rule its contract must never break. A hunter runs the exploit privately inside the [RISC Zero](https://risczero.com) zkVM against the contract's real on-chain state and gets a Groth16 proof. One transaction verifies the proof through the Nethermind RISC Zero verifier on Soroban, pays the hunter by proven damage, pauses the target, and records the hash of the hunter's encrypted report. The exploit itself is never revealed.
+
+Built for Stellar Hacks: Full Orbit. Testnet only.
+
+## Why it is different
+
+Proof-of-exploit exists on Ethereum (zkpoex) and Midnight. Breachproof is the Stellar version, and adds:
+
+- **Live-state proofs.** The exploit runs against a snapshot of real ledger entries, with the target's exact WASM hash committed in the proof.
+- **Payout scaled by proven damage.** The guest measures how many tokens the exploit drained. A drain of 50% or more of the target's holdings pays 100% of the reward, 10% pays half, 1% pays a fifth, less pays 5%. The rest returns to the protocol in the same transaction.
+- **Automatic pause.** If the target names the bounty contract as its guardian, a paying claim pauses it in the same transaction.
+- **Fair exchange.** The proof commits to the hash of the encrypted report. A payout therefore guarantees the protocol can demand the matching report; the hunter never reveals before being paid.
+- **Proven fix.** After patching, anyone proves the same exploit now fails on the new code and the bounty shows "fix verified" on-chain.
+- **Disclosure clock.** The patch deadline is stored on-chain; the hunter may publish once the fix is proven or the deadline passes.
+- **Hunter record.** Each address accumulates paid findings and verified fixes on-chain.
+- A library of five rules, duplicate-claim blocking, and an optional AI assistant.
+
+## The loop
+
+```
+protocol                         hunter                              chain
+--------                         ------                              -----
+post bounty + escrow  ---------------------------------------------> create_bounty
+register report key
+                                 snapshot target state
+                                 run exploit natively (1 s)
+                                 encrypt report to protocol key
+                                 prove in zkVM (Groth16)
+                                 submit proof ------------------------> claim:
+                                                                         verify proof
+                                                                         check every field
+                                                                         pay by damage tier
+                                                                         refund the rest
+                                                                         pause the target
+                                                                         record report hash
+read report hash from chain
+decrypt report, check hash
+patch the contract
+                                 replay exploit on new code
+                                 prove "rule holds" ------------------> verify_fix: "fix verified"
+                                 may publish (fixed or deadline)
+```
+
+## Rules
+
+| ID | Rule | Breaks when |
+|---|---|---|
+| 1 | Solvency | A holder who did not sign loses shares, or the value of a share falls |
+| 2 | Supply conservation | Balances change by a different amount than the recorded total supply |
+| 3 | Fixed admin | The target's admin entry changes |
+| 4 | No transfer without auth | A holder's tokens fall and that holder did not sign |
+| 5 | No locked funds | The target ends up holding tokens while no shares exist |
+
+The demo target is a share vault with two planted bugs: `withdraw` never calls `require_auth`, and `deposit` rounds shares up.
+
+## Live on testnet
+
+Final deployment (28 Dec 2026):
+
+| | |
+|---|---|
+| Groth16 verifier (Nethermind, RISC Zero 3.2.0 parameters) | `CCJ5EHJ263ORDXIGTSMHJOFFH7YHKE5FDTRZHV3KGUBS7IV7DKID77YJ` |
+| Bounty contract | `CCX3DETT6GFB3LETKVGPUJ6HLMLXVLQVEBYMFRWLOAWIR6U7KA6PJUW5` |
+| Demo vault | `CAAT3UWS7XFTZ6Q5UQKB6J7TAF6X4D3LVKXURPXHYOJXY7Q6XBOBADOJ` |
+| Official prover image ID | `c83a67f39dd6823f94560175400c3c28e4672d0c55903625a5572a3346032e5d` |
+
+Verified end to end (Gate 2): a real Groth16 proof of the missing-auth exploit claimed a bounty in one transaction, paid by proven damage (61.53% drained, full tier), paused the vault, recorded the report hash, and the protocol decrypted the report from the on-chain hash. Transaction: `eebe5f2918efa7ea969161095cf4cd53199d907f0730ed3a5bee0eeabb94e141` on the earlier bounty contract (`CDR6ONPP...GENR`).
+
+## Benchmarks
+
+Laptop (Apple Silicon, Docker 8 CPUs / 12 GB, emulated x86 prover container, RISC Zero 3.2.0):
+
+| | |
+|---|---|
+| Prove time, missing-auth exploit | 8,974 s (about 2.5 h) for 7.9M proven cycles |
+| Seal / journal | 260 bytes / 302 bytes |
+| Native check before proving | about 1 s (5.5M to 11.0M cycles for the demo exploits) |
+| Claim transaction | 37.2M CPU instructions, 16 KB read, 18 KB written |
+| Claim fee | 1.2705 XLM, of which 99.7% is storage rent; the resource fee is 0.0037 XLM |
+| Contract size | bounty 44 KB, vault 15 KB |
+
+Not measured: proving on native x86 or GPU hardware, which should be much faster. Proving needs about 12 GB of memory for these settings.
+
+## Run it
+
+Needs Rust 1.99, the RISC Zero toolchain (`rzup`), Docker (for Groth16 proving), the Stellar CLI, and testnet identities `breachproof-deployer`, `bp-hunter`, `bp-victim`.
+
+```sh
+# tests (no proving)
+cargo test -p bounty -p vault -p public-result -p report -p snapshot -p breachproof-cli
+cargo test -p replay --features callfile
+cd web && npm ci && npx tsc --noEmit && npx tsx scripts/test-timeline.ts
+
+# the whole loop on testnet: keys, report, snapshot, proof, bounty, claim, decrypt
+cargo build --release -p breachproof-cli
+scripts/gate2.sh                       # proving takes hours on a laptop; STOP_BEFORE_PROVE=1 for the cheap steps
+scripts/gate2-fix.sh out/gate2/<run> <bounty id>    # patch, prove the fix, verify it on-chain
+
+# the web app
+cd web && npm run dev
+```
+
+Hunter CLI:
+
+```sh
+breachproof snapshot --keys demo/vault-keys.json --out out/snapshot.json
+breachproof report keygen --secret-out protocol.key          # protocol: keep the secret
+breachproof report encrypt --report report.txt --key <public key> --out report.enc
+breachproof prove --snapshot out/snapshot.json --calls demo/exploit-missing-auth.json \
+                  --rule demo/rule-solvency.json --report report.enc [--dry-run]
+breachproof submit --contract <bounty> --id <n> --receipt out/exploit-receipt.json --source <identity>
+breachproof prove --fix ... ; breachproof submit --fix ...   # the fix proof
+breachproof report decrypt --secret protocol.key --report report.enc --contract <bounty> --id <n> --source <identity>
+breachproof assist rule --offline --describe "someone could drain the vault" --target C... --token C...
+```
+
+## Layout
+
+| Path | What |
+|---|---|
+| `contracts/bounty` | Bounty contract: create, claim, verify_fix, cancel, disclosure, hunter record |
+| `contracts/vault` | Demo target with two planted bugs, a guardian pause, and a patched build (`--features patched`) |
+| `crates/public-result` | The frozen 302-byte journal shared by the guest and the contract |
+| `crates/snapshot` | Deterministic ledger snapshots and their hash |
+| `crates/report` | Report encryption (X25519, HKDF-SHA256, ChaCha20-Poly1305) |
+| `zkvm/replay` | Replay engine (Soroban host in recording mode) and the rule library |
+| `zkvm/methods`, `zkvm/host` | The zkVM guest and the prover |
+| `zkvm/cli` | The `breachproof` hunter CLI |
+| `web` | Post bounties, track claims, bounty timelines, hunter records (Freighter) |
+| `docker`, `scripts` | Container prover, deployment and end-to-end scripts |
+
+## Threat model
+
+**What the proof guarantees.** Given a snapshot, the zkVM ran exactly the committed call sequence on exactly the committed WASM, signed by exactly one account, and the rule produced the committed verdict and damage. The contract checks the proof against the bounty's registered image ID, and every journal field against the registration: network, target contract, code hash, rule, token, verdict, snapshot age.
+
+**What an attacker cannot do** (all covered by tests, including the negative suite that runs in CI):
+- Take the money by submitting someone else's proof: the payout goes to the hunter inside the proof, and changing it breaks the seal.
+- Claim twice, on one bounty or across bounties, with the same proof or the same call sequence on the same code.
+- Raise the payout tier or swap the report hash by editing the journal.
+- Use a proof from another prover program, for other code, from an old snapshot, from the future, or for another network.
+- Claim when the rule holds.
+
+**Known limits (read these).**
+1. **The snapshot is not anchored to the chain.** The contract cannot tell a real snapshot from a fabricated one. A hunter could invent state (for example extra shares) on a correct contract and claim; loss is capped at that bounty's escrow. The fix is to commit key state facts in the journal and check them against the target's view functions at claim time. Not built.
+2. **Duplicate blocking keys on the call-sequence hash.** A trivial variation counts as a different exploit, so the same bug could pay twice across two bounties on the same code. Pausing the target on the first claim limits this.
+3. **The owner picks the reward token and the target.** A hostile token, or a target whose `pause` burns the budget, can make a claim revert. Hunters should simulate first (the CLI does) and accept only tokens they know.
+4. **The guardian role is shared.** The bounty contract is guardian of every vault that names it, so any bounty on that vault with pause-on-claim can pause it on a valid proof of a break.
+5. **The disclosure clock is a norm, not a lock.** Nothing stops a hunter publishing early or a protocol ignoring the deadline; the chain makes both visible.
+6. Every rule measures damage as tokens drained from the target; a rule that breaks without a drain pays the lowest tier.
+7. Reads do not extend storage lifetime. A non-native reward asset needs a trustline on the hunter's account.
+8. A bounty cannot be cancelled for 30 days after posting, so hunters can rely on the escrow.
+9. This is testnet software with a self-review, not an independent audit.
+
+## Credits
+
+RISC Zero (zkVM, Groth16), Nethermind's `stellar-risc0-verifier`, the Soroban host. Prior art: zkpoex (Ethereum) and Midnight proof-of-exploit.
