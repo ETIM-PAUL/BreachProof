@@ -9,7 +9,7 @@ fn decodes_the_golden_sample_like_the_guest_side() {
     let journal = hex::decode(include_str!("../../../fixtures/public-result-sample.hex").trim()).unwrap();
 
     let env = Env::default();
-    let id = env.register(Bounty, (<Address as soroban_sdk::testutils::Address>::generate(&env),));
+    let id = env.register(Bounty, (<Address as soroban_sdk::testutils::Address>::generate(&env), 100u32));
     let v = BountyClient::new(&env, &id).decode_result(&Bytes::from_slice(&env, &journal));
 
     let hex32 = |b: &BytesN<32>| hex::encode(b.to_array());
@@ -33,7 +33,7 @@ fn decodes_the_golden_sample_like_the_guest_side() {
 #[should_panic(expected = "bad journal length")]
 fn rejects_a_short_journal() {
     let env = Env::default();
-    let id = env.register(Bounty, (<Address as soroban_sdk::testutils::Address>::generate(&env),));
+    let id = env.register(Bounty, (<Address as soroban_sdk::testutils::Address>::generate(&env), 100u32));
     BountyClient::new(&env, &id).decode_result(&Bytes::from_slice(&env, &[0u8; 10]));
 }
 
@@ -41,7 +41,7 @@ fn rejects_a_short_journal() {
 #[should_panic(expected = "malformed journal")]
 fn rejects_a_journal_with_the_wrong_magic() {
     let env = Env::default();
-    let id = env.register(Bounty, (<Address as soroban_sdk::testutils::Address>::generate(&env),));
+    let id = env.register(Bounty, (<Address as soroban_sdk::testutils::Address>::generate(&env), 100u32));
     BountyClient::new(&env, &id).decode_result(&Bytes::from_slice(&env, &[0u8; public_result::LEN]));
 }
 
@@ -64,7 +64,7 @@ mod create {
         let owner = Address::generate(&env);
         StellarAssetClient::new(&env, &sac.address()).mint(&owner, &1_000);
         let verifier = Address::generate(&env);
-        let id = env.register(Bounty, (verifier,));
+        let id = env.register(Bounty, (verifier, 100u32));
         Ctx { bounty: BountyClient::new(&env, &id), token: TokenClient::new(&env, &sac.address()), owner, env }
     }
 
@@ -137,5 +137,202 @@ mod create {
     #[should_panic(expected = "no such bounty")]
     fn unknown_bounty_id() {
         setup().bounty.get_bounty(&7);
+    }
+}
+
+mod claim {
+    use super::*;
+    use std::string::ToString as _;
+    use public_result::{PublicResult, REASON_FOREIGN_SHARES};
+    use soroban_sdk::testutils::{Address as _, Ledger};
+    use soroban_sdk::token::{StellarAssetClient, TokenClient};
+
+    /// Stands in for the Groth16 verifier. It accepts a seal only if it is
+    /// exactly `image_id || journal_digest`, so it also proves the vault passes
+    /// the right image ID and the right digest.
+    #[soroban_sdk::contract]
+    struct MockVerifier;
+    #[soroban_sdk::contractimpl]
+    impl MockVerifier {
+        pub fn verify(_env: Env, seal: Bytes, image_id: BytesN<32>, journal: BytesN<32>) {
+            let mut want = Bytes::from_array(&_env, &image_id.to_array());
+            want.extend_from_array(&journal.to_array());
+            assert!(seal == want, "invalid proof");
+        }
+    }
+
+    const LEDGER: u32 = 1_000;
+    const HUNTER: [u8; 32] = [9; 32];
+    const TARGET: [u8; 32] = [1; 32];
+    const CODE: [u8; 32] = [2; 32];
+    const RULE_TOKEN: [u8; 32] = [3; 32];
+    const IMAGE: [u8; 32] = [4; 32];
+
+    struct Ctx<'a> {
+        env: Env,
+        bounty: BountyClient<'a>,
+        token: TokenClient<'a>,
+    }
+
+    fn setup<'a>() -> Ctx<'a> {
+        let env = Env::default();
+        env.mock_all_auths();
+        env.ledger().set_sequence_number(LEDGER);
+        let sac = env.register_stellar_asset_contract_v2(Address::generate(&env));
+        let owner = Address::generate(&env);
+        StellarAssetClient::new(&env, &sac.address()).mint(&owner, &1_000);
+        let verifier = env.register(MockVerifier, ());
+        let id = env.register(Bounty, (verifier, 100u32));
+        let bounty = BountyClient::new(&env, &id);
+        let b = |x: [u8; 32]| BytesN::from_array(&env, &x);
+        bounty.create_bounty(&owner, &sac.address(), &600, &b(TARGET), &b(CODE), &1, &b(RULE_TOKEN), &b(IMAGE), &b([5; 32]));
+        let token = TokenClient::new(&env, &sac.address());
+        add_trustline(&env, &token);
+        Ctx { bounty, token, env }
+    }
+
+    /// Give the hunter's classic account a trustline for the reward asset, as
+    /// a real holder of a non-native asset would have.
+    fn add_trustline(env: &Env, token: &TokenClient) {
+        use soroban_sdk::xdr::*;
+        let name = token.name().to_string(); // "CODE:ISSUER"
+        let (code, issuer) = name.split_once(':').unwrap();
+        let issuer_id = match stellar_strkey::ed25519::PublicKey::from_string(issuer) {
+            Ok(k) => AccountId(PublicKey::PublicKeyTypeEd25519(Uint256(k.0))),
+            Err(_) => panic!("issuer is not a G address"),
+        };
+        let mut c = [0u8; 4];
+        c[..code.len()].copy_from_slice(code.as_bytes());
+        let account = AccountId(PublicKey::PublicKeyTypeEd25519(Uint256(HUNTER)));
+        let tl = TrustLineEntry {
+            account_id: account.clone(),
+            asset: TrustLineAsset::CreditAlphanum4(AlphaNum4 { asset_code: AssetCode4(c), issuer: issuer_id }),
+            balance: 0,
+            limit: i64::MAX,
+            flags: 1, // authorized
+            ext: TrustLineEntryExt::V0,
+        };
+        let key = LedgerKey::Trustline(LedgerKeyTrustLine { account_id: account, asset: tl.asset.clone() });
+        let entry = LedgerEntry {
+            last_modified_ledger_seq: 0,
+            data: LedgerEntryData::Trustline(tl),
+            ext: LedgerEntryExt::V0,
+        };
+        env.host().add_ledger_entry(&std::rc::Rc::new(key), &std::rc::Rc::new(entry), Some(1_000_000)).unwrap();
+    }
+
+    fn good(env: &Env) -> PublicResult {
+        PublicResult {
+            network_id: env.ledger().network_id().to_array(),
+            ledger_seq: LEDGER - 10,
+            snapshot_hash: [6; 32],
+            target_contract: TARGET,
+            target_wasm_hash: CODE,
+            token_contract: RULE_TOKEN,
+            rule_id: 1,
+            broken: true,
+            reason: REASON_FOREIGN_SHARES,
+            hunter: HUNTER,
+            calls_hash: [7; 32],
+            report_hash: [8; 32],
+            damage: 0,
+            damage_reference: 0,
+        }
+    }
+
+    fn hunter(env: &Env) -> Address {
+        Address::from_payload(env, AddressPayload::AccountIdPublicKeyEd25519(BytesN::from_array(env, &HUNTER)))
+    }
+
+    fn journal(env: &Env, r: &PublicResult) -> Bytes {
+        Bytes::from_slice(env, &r.encode())
+    }
+
+    /// A seal the mock verifier accepts for this journal.
+    fn seal(env: &Env, journal: &Bytes) -> Bytes {
+        let digest: BytesN<32> = env.crypto().sha256(journal).into();
+        let mut s = Bytes::from_array(env, &IMAGE);
+        s.extend_from_array(&digest.to_array());
+        s
+    }
+
+    fn try_claim(c: &Ctx, r: &PublicResult) -> bool {
+        let j = journal(&c.env, r);
+        c.bounty.try_claim(&0, &seal(&c.env, &j), &j).is_ok()
+    }
+
+    #[test]
+    fn a_valid_claim_pays_the_hunter_and_closes_the_bounty() {
+        let c = setup();
+        let j = journal(&c.env, &good(&c.env));
+        assert_eq!(c.bounty.claim(&0, &seal(&c.env, &j), &j), 600);
+        assert_eq!(c.token.balance(&hunter(&c.env)), 600);
+        assert_eq!(c.token.balance(&c.bounty.address), 0);
+        assert_eq!(c.bounty.get_bounty(&0).status, Status::Paid);
+    }
+
+    #[test]
+    fn a_bounty_can_only_be_paid_once() {
+        let c = setup();
+        let j = journal(&c.env, &good(&c.env));
+        let s = seal(&c.env, &j);
+        c.bounty.claim(&0, &s, &j);
+        assert!(c.bounty.try_claim(&0, &s, &j).is_err());
+        assert_eq!(c.token.balance(&hunter(&c.env)), 600);
+    }
+
+    #[test]
+    fn every_mismatched_field_is_rejected() {
+        let c = setup();
+        let mut cases: std::vec::Vec<(&str, PublicResult)> = std::vec::Vec::new();
+        let mut r = good(&c.env); r.network_id = [0xEE; 32]; cases.push(("network", r));
+        let mut r = good(&c.env); r.rule_id = 2; cases.push(("rule", r));
+        let mut r = good(&c.env); r.target_contract = [0xEE; 32]; cases.push(("target contract", r));
+        let mut r = good(&c.env); r.target_wasm_hash = [0xEE; 32]; cases.push(("target code", r));
+        let mut r = good(&c.env); r.token_contract = [0xEE; 32]; cases.push(("rule token", r));
+        let mut r = good(&c.env); r.broken = false; r.reason = 0; cases.push(("holds verdict", r));
+        for (name, r) in cases {
+            assert!(!try_claim(&c, &r), "{name} mismatch was accepted");
+        }
+        assert_eq!(c.bounty.get_bounty(&0).status, Status::Open);
+        assert_eq!(c.token.balance(&c.bounty.address), 600);
+    }
+
+    #[test]
+    fn snapshot_age_window() {
+        let c = setup();
+        let mut r = good(&c.env);
+        r.ledger_seq = LEDGER - 101; // one ledger too old
+        assert!(!try_claim(&c, &r));
+        r.ledger_seq = LEDGER + 1; // from the future
+        assert!(!try_claim(&c, &r));
+        r.ledger_seq = LEDGER - 100; // exactly at the edge
+        assert!(try_claim(&c, &r));
+    }
+
+    #[test]
+    fn a_proof_for_a_different_journal_or_image_is_rejected() {
+        let c = setup();
+        let j = journal(&c.env, &good(&c.env));
+        // Proof made for another journal.
+        let mut other = good(&c.env);
+        other.report_hash = [0; 32];
+        let other_j = journal(&c.env, &other);
+        assert!(c.bounty.try_claim(&0, &seal(&c.env, &other_j), &j).is_err());
+        // Proof from a different program than the one registered.
+        let digest: BytesN<32> = c.env.crypto().sha256(&j).into();
+        let mut wrong_image = Bytes::from_array(&c.env, &[0xAA; 32]);
+        wrong_image.extend_from_array(&digest.to_array());
+        assert!(c.bounty.try_claim(&0, &wrong_image, &j).is_err());
+        assert_eq!(c.bounty.get_bounty(&0).status, Status::Open);
+    }
+
+    #[test]
+    fn unknown_bounty_and_garbage_journals_are_rejected() {
+        let c = setup();
+        let j = journal(&c.env, &good(&c.env));
+        assert!(c.bounty.try_claim(&5, &seal(&c.env, &j), &j).is_err());
+        let junk = Bytes::from_slice(&c.env, &[1, 2, 3]);
+        assert!(c.bounty.try_claim(&0, &seal(&c.env, &junk), &junk).is_err());
     }
 }

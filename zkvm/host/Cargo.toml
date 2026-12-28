@@ -28,3 +28,8 @@ required-features = ["prove"]
 [[bin]]
 name = "image-id"
 path = "src/bin/image-id.rs"
+
+[[bin]]
+name = "prove_exploit"
+path = "src/bin/prove_exploit.rs"
+required-features = ["prove"]

@@ -337,6 +337,18 @@
                       "key": {
                         "vec": [
                           {
+                            "symbol": "MaxAge"
+                          }
+                        ]
+                      },
+                      "val": {
+                        "u32": 100
+                      }
+                    },
+                    {
+                      "key": {
+                        "vec": [
+                          {
                             "symbol": "NextId"
                           }
                         ]

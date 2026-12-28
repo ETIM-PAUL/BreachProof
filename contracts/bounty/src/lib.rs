@@ -1,9 +1,10 @@
 //! Bounty vault: a protocol escrows a reward against a rule on a target contract.
-//! Claims (proof verification and payout) are added in the next step.
+//! A claim verifies the hunter's proof on the RISC Zero verifier, checks every
+//! field of the proven result against the registration, and pays the hunter.
 #![no_std]
 use public_result::PublicResult;
 use soroban_sdk::{
-    address_payload::AddressPayload, contract, contractimpl, contracttype, token, Address, Bytes, BytesN, Env,
+    address_payload::AddressPayload, contract, contractclient, contractimpl, contracttype, token, Address, Bytes, BytesN, Env, Symbol,
 };
 
 /// A decoded public result (see the `public-result` crate for the byte layout).
@@ -81,9 +82,17 @@ pub struct BountyData {
     pub status: Status,
 }
 
+/// The call this vault makes on the RISC Zero Groth16 verifier. It traps if
+/// the proof is not valid for `image_id` and the sha256 digest of the journal.
+#[contractclient(name = "VerifierClient")]
+pub trait Verifier {
+    fn verify(env: Env, seal: Bytes, image_id: BytesN<32>, journal: BytesN<32>);
+}
+
 #[contracttype]
 enum Key {
     Verifier,
+    MaxAge,
     NextId,
     Bounty(u32),
 }
@@ -99,8 +108,10 @@ pub struct Bounty;
 #[contractimpl]
 impl Bounty {
     /// `verifier` is the RISC Zero Groth16 verifier contract proofs are checked with.
-    pub fn __constructor(env: Env, verifier: Address) {
+    /// `max_snapshot_age` is how many ledgers old a proven snapshot may be.
+    pub fn __constructor(env: Env, verifier: Address, max_snapshot_age: u32) {
         env.storage().instance().set(&Key::Verifier, &verifier);
+        env.storage().instance().set(&Key::MaxAge, &max_snapshot_age);
         env.storage().instance().set(&Key::NextId, &0u32);
     }
 
@@ -145,6 +156,40 @@ impl Bounty {
         );
         bump(&env, &key);
         id
+    }
+
+    /// Claim a bounty with a proof. Anyone may submit it; the payout always
+    /// goes to the hunter address committed inside the proof. Returns the
+    /// amount paid.
+    pub fn claim(env: Env, id: u32, seal: Bytes, journal: Bytes) -> i128 {
+        let key = Key::Bounty(id);
+        let mut b: BountyData = env.storage().persistent().get(&key).expect("no such bounty");
+        assert!(b.status == Status::Open, "bounty already paid");
+
+        let r = decode(&env, &journal);
+        assert!(r.network_id == env.ledger().network_id(), "wrong network");
+        assert!(r.rule_id == b.rule_id, "rule mismatch");
+        assert!(r.target_contract == b.target_contract, "target contract mismatch");
+        assert!(r.target_wasm_hash == b.target_wasm_hash, "target code mismatch");
+        assert!(r.token_contract == b.rule_token, "rule token mismatch");
+        assert!(r.broken, "rule was not broken");
+        let now = env.ledger().sequence();
+        let max_age: u32 = env.storage().instance().get(&Key::MaxAge).unwrap_or(0);
+        assert!(r.ledger_seq <= now, "snapshot is from the future");
+        assert!(now - r.ledger_seq <= max_age, "snapshot too old");
+
+        // The journal digest is what the zkVM program committed to.
+        let digest: BytesN<32> = env.crypto().sha256(&journal).into();
+        let verifier: Address = env.storage().instance().get(&Key::Verifier).unwrap();
+        VerifierClient::new(&env, &verifier).verify(&seal, &b.image_id, &digest);
+
+        // Mark paid before moving funds.
+        b.status = Status::Paid;
+        env.storage().persistent().set(&key, &b);
+        bump(&env, &key);
+        token::Client::new(&env, &b.reward_token).transfer(&env.current_contract_address(), &r.hunter, &b.reward);
+        env.events().publish((Symbol::new(&env, "claimed"), id), (r.hunter, b.reward));
+        b.reward
     }
 
     pub fn get_bounty(env: Env, id: u32) -> BountyData {
