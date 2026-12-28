@@ -131,6 +131,7 @@ export interface BountyView {
   imageId: string;
   reportKey: string;
   pauseOnClaim: boolean;
+  patchWindow: number;
   status: string;
 }
 
@@ -163,6 +164,7 @@ export async function listBounties(): Promise<BountyView[]> {
       imageId: hex(b.image_id),
       reportKey: hex(b.report_key),
       pauseOnClaim: Boolean(b.pause_on_claim),
+      patchWindow: Number(b.patch_window ?? 0),
       status: Array.isArray(b.status) ? String(b.status[0]) : String(b.status),
     });
   }
@@ -221,13 +223,14 @@ export interface ClaimRecordView {
   reportHash: string;
   claimedAt: number;
   patchDeadline: number;
+  paused: boolean;
 }
 
 /** The on-chain record of a paid claim, or null when the deployed contract has none. */
 export async function getClaim(id: number): Promise<ClaimRecordView | null> {
   try {
     const c = (await read("get_claim", nativeToScVal(id, { type: "u32" }))) as Record<string, any>;
-    return { hunter: String(c.hunter), paid: BigInt(c.paid), reportHash: bytesToHex(Uint8Array.from(c.report_hash)), claimedAt: Number(c.claimed_at), patchDeadline: Number(c.patch_deadline) };
+    return { hunter: String(c.hunter), paid: BigInt(c.paid), reportHash: bytesToHex(Uint8Array.from(c.report_hash)), claimedAt: Number(c.claimed_at), patchDeadline: Number(c.patch_deadline), paused: Boolean(c.paused) };
   } catch {
     return null;
   }
@@ -316,4 +319,76 @@ export async function getHunter(address: string): Promise<HunterView> {
     bounties.push({ id: Number(id), reward: BigInt(b.reward), paid: c?.paid ?? 0n, claimedAt: c?.claimedAt ?? 0, fixed: !!f });
   }
   return { address, findings: Number(rec.findings), fixes: Number(rec.fixes), fixesInTime: Number(rec.fixes_in_time), bounties };
+}
+
+export const RULES: Record<number, { name: string; plain: string }> = {
+  1: { name: "Solvency", plain: "Nobody can take tokens that are not theirs, and a share never becomes worth less." },
+  2: { name: "Supply conservation", plain: "Tokens are never created or destroyed without the total supply recording it." },
+  3: { name: "Fixed admin", plain: "The contract's admin can never change." },
+  4: { name: "No transfer without auth", plain: "Nobody's tokens move unless that holder signed." },
+  5: { name: "No locked funds", plain: "The contract never ends up holding tokens that nobody can claim." },
+};
+
+export interface TimelineStep {
+  label: string;
+  detail: string;
+  state: "done" | "active" | "todo" | "fail";
+}
+
+export interface TimelineInput {
+  status: string;
+  rewardText: string;
+  pauseOnClaim: boolean;
+  patchWindow: number;
+  claim: ClaimRecordView | null;
+  fix: FixRecordView | null;
+  disclosure: DisclosureView | null;
+  now: number;
+}
+
+/** The life of a bounty as a list of steps, each done, in progress, waiting or failed. */
+export function buildTimeline(t: TimelineInput): TimelineStep[] {
+  const paid = t.status === "Paid";
+  const steps: TimelineStep[] = [{ label: "Posted and funded", detail: `${t.rewardText} held in escrow by the contract`, state: "done" }];
+  steps.push(
+    paid
+      ? {
+          label: "Proof verified, hunter paid",
+          detail: t.claim ? `${(Number(t.claim.paid) / 1e7).toLocaleString(undefined, { maximumFractionDigits: 7 })} ${t.rewardText.replace(/^[\d.,]+\s*/, "")} paid at ledger ${t.claim.claimedAt}, by proven damage` : "Paid",
+          state: "done",
+        }
+      : { label: "Waiting for a proof", detail: "A hunter proves privately that the rule can be broken; the chain checks it", state: "active" },
+  );
+  if (t.pauseOnClaim) {
+    steps.push(
+      !paid
+        ? { label: "Target paused", detail: "Your contract will be paused in the same transaction as the payout", state: "todo" }
+        : t.claim?.paused
+          ? { label: "Target paused", detail: "Paused in the same transaction as the payout", state: "done" }
+          : { label: "Target not paused", detail: "The contract had not named this bounty as its guardian, so it kept running", state: "fail" },
+    );
+  }
+  const days = Math.round((t.patchWindow * SECONDS_PER_LEDGER) / 86400);
+  if (!paid) {
+    steps.push({ label: "Fix and re-prove", detail: days > 0 ? `The protocol gets ${days} days after a claim to patch and prove the exploit now fails` : "The protocol patches after a claim and proves the exploit now fails", state: "todo" });
+    steps.push({ label: "Hunter may publish", detail: "After the fix is proven, or when the patch deadline passes", state: "todo" });
+    return steps;
+  }
+  const d = t.disclosure;
+  if (t.fix || d?.fixed) {
+    const late = d ? !d.fixedInTime : false;
+    steps.push({ label: late ? "Fix verified (late)" : "Fix verified", detail: t.fix ? `Exploit fails on patched code, proven at ledger ${t.fix.verifiedAt}` : "Proven on-chain", state: "done" });
+  } else if (d) {
+    const c = countdown(d, t.now);
+    steps.push({
+      label: "Waiting for the fix",
+      detail: c.state === "embargoed" ? `Patch deadline in ${c.text}` : "The patch deadline has passed",
+      state: c.state === "embargoed" ? "active" : "fail",
+    });
+  } else {
+    steps.push({ label: "Waiting for the fix", detail: "No fix proven yet", state: "active" });
+  }
+  const may = !!d && (d.fixed || d.publishable || t.now > d.deadline);
+  steps.push({ label: "Hunter may publish", detail: may ? "Fixed or past the deadline: disclosure is open" : "Embargoed until the fix is proven or the deadline passes", state: may ? "done" : "todo" });
+  return steps;
 }

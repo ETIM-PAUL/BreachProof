@@ -61,3 +61,21 @@ form.inline { display: flex; gap: 8px; background: none; border: 0; padding: 0; 
 
 label.check { display: flex; gap: 10px; align-items: flex-start; font-weight: 600; }
 label.check input { width: auto; margin-top: 3px; }
+
+.how { list-style: none; margin: 0 0 8px; padding: 0; display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+.how li { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; display: grid; gap: 4px; align-content: start; }
+.how b { color: var(--accent); font-size: 13px; }
+.how span { color: var(--muted); font-size: 13px; }
+@media (max-width: 700px) { .how { grid-template-columns: 1fr 1fr; } }
+.card .rule { margin: 4px 0 2px; font-size: 13px; color: var(--muted); }
+.timeline { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 0; border-top: 1px solid var(--line); padding-top: 10px; }
+.timeline li { position: relative; display: grid; padding: 0 0 10px 24px; font-size: 13px; color: var(--muted); }
+.timeline li::before { content: ""; position: absolute; left: 3px; top: 4px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--line); background: var(--panel); }
+.timeline li::after { content: ""; position: absolute; left: 7px; top: 16px; bottom: -2px; width: 2px; background: var(--line); }
+.timeline li:last-child::after { display: none; }
+.timeline li b { color: var(--text); }
+.timeline li.done::before { background: var(--accent); border-color: var(--accent); }
+.timeline li.active::before { border-color: var(--accent); }
+.timeline li.fail::before { background: var(--bad); border-color: var(--bad); }
+.timeline li.fail b { color: var(--bad); }
+.timeline li.todo b { color: var(--muted); font-weight: 600; }

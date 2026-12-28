@@ -16,10 +16,22 @@
     </header>
     <main>
       <section class="intro">
-        <h1>Post a bounty</h1>
-        <p>Fund a reward for anyone who can <em>prove</em> your contract breaks its rule. The proof is checked on-chain and pays out automatically. Nothing about the bug is revealed until the hunter is paid.</p>
+        <h1>Prove the break. Get paid. Then disclose.</h1>
+        <p>Breachproof is a bug bounty where the bug report is a zero-knowledge proof. A hunter proves, privately, that a contract breaks its rule. The chain checks the proof and pays automatically. Nothing about the bug is revealed until the hunter is paid.</p>
+        <ol class="how">
+          <li><b>1. Post</b><span>A protocol picks a rule for its contract and escrows a reward.</span></li>
+          <li><b>2. Prove</b><span>A hunter runs the exploit in a zero-knowledge VM and gets a proof, not a write-up.</span></li>
+          <li><b>3. Pay and pause</b><span>One transaction verifies the proof, pays by proven damage, and pauses the contract.</span></li>
+          <li><b>4. Fix and disclose</b><span>The protocol patches and proves the exploit now fails. The hunter may publish after that, or at the deadline.</span></li>
+        </ol>
       </section>
 
+      <section>
+        <h2>Bounties</h2>
+        <div id="list" class="list"><p class="muted">Loading…</p></div>
+      </section>
+
+      <h2>Post a bounty</h2>
       <form id="form" autocomplete="off">
         <div class="grid">
           <label>Reward (XLM)
@@ -104,10 +116,6 @@
         <div id="hunterout"></div>
       </section>
 
-      <section>
-        <h2>Bounties</h2>
-        <div id="list" class="list"><p class="muted">Loading…</p></div>
-      </section>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

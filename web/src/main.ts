@@ -1,16 +1,9 @@
 import { getAddress, requestAccess, signTransaction } from "@stellar/freighter-api";
 import {
-  type BountyView, type Signer, fetchWasmHash, getClaim, getDisclosure, getFix, getHunter, latestLedger, countdown, listBounties, postBounty, trackClaim, xlmToStroops,
+  type BountyView, type Signer, fetchWasmHash, getClaim, getDisclosure, getFix, getHunter, latestLedger, buildTimeline, RULES, type TimelineStep, listBounties, postBounty, trackClaim, xlmToStroops,
 } from "./chain.ts";
 import { DEMO, EXPLORER_TX, EXPLOIT_IMAGE_ID, NATIVE_XLM_CONTRACT, NETWORK_PASSPHRASE } from "./config.ts";
 
-const RULE_NAMES: Record<number, string> = {
-  1: "Solvency",
-  2: "Supply conservation",
-  3: "Fixed admin",
-  4: "No transfer without auth",
-  5: "No locked funds",
-};
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const input = (id: string) => $<HTMLInputElement>(id);
 
@@ -154,7 +147,6 @@ function card(b: BountyView): HTMLElement {
     ["Bounty", `#${b.id}`],
     ["Protects", short(b.targetContract)],
     ["Code", short(b.targetWasmHash)],
-    ["Rule", RULE_NAMES[b.ruleId] ?? String(b.ruleId)],
     ["Posted by", short(b.owner)],
     ["On claim", b.pauseOnClaim ? "Pauses the target" : "Target keeps running"],
   ]) {
@@ -165,35 +157,38 @@ function card(b: BountyView): HTMLElement {
     kv.append(a, c);
   }
   div.append(top, kv);
-  if (b.status === "Paid") {
-    getClaim(b.id).then((c) => {
-      if (!c) return;
-      for (const [k, v] of [["Paid to", short(c.hunter)], ["Report hash", short(c.reportHash)], ["Claimed at", `ledger ${c.claimedAt}`]]) {
-        const a = document.createElement("span");
-        a.textContent = k;
+  const rule = RULES[b.ruleId];
+  if (rule) {
+    const p = document.createElement("p");
+    p.className = "rule";
+    p.textContent = `Rule: ${rule.name}. ${rule.plain}`;
+    div.append(p);
+  }
+  const ol = document.createElement("ol");
+  ol.className = "timeline";
+  div.append(ol);
+  const paint = (steps: TimelineStep[]) =>
+    ol.replaceChildren(
+      ...steps.map((st) => {
+        const li = document.createElement("li");
+        li.className = st.state;
+        const h = document.createElement("b");
+        h.textContent = st.label;
         const d = document.createElement("span");
-        d.textContent = v;
-        kv.append(a, d);
-      }
-    });
-    Promise.all([getDisclosure(b.id), latestLedger()]).then(([d, now]) => {
-      if (!d) return;
-      const c = countdown(d, now);
-      const text =
-        c.state === "fixed" ? (c.inTime ? "Fixed in time" : "Fixed late")
-        : c.state === "embargoed" ? `Patch deadline in ${c.text}`
-        : `Deadline passed: hunter may publish (${c.text})`;
-      const a = document.createElement("span");
-      a.textContent = "Disclosure";
-      const v = document.createElement("span");
-      v.textContent = text;
-      kv.append(a, v);
-    });
-    getFix(b.id).then((f) => {
-      pill.textContent = f ? "Paid · fix verified" : "Paid · awaiting fix";
-      pill.classList.toggle("fixed", !!f);
-      if (!f) return;
-      for (const [k, v] of [["Patched code", short(f.fixedWasmHash)], ["Fix verified at", `ledger ${f.verifiedAt}`]]) {
+        d.textContent = st.detail;
+        li.append(h, d);
+        return li;
+      }),
+    );
+  const base = { status: b.status, rewardText: amount, pauseOnClaim: b.pauseOnClaim, patchWindow: b.patchWindow, claim: null, fix: null, disclosure: null, now: 0 };
+  paint(buildTimeline(base));
+  if (b.status === "Paid") {
+    Promise.all([getClaim(b.id), getFix(b.id), getDisclosure(b.id), latestLedger()]).then(([claim, fix, disclosure, now]) => {
+      paint(buildTimeline({ ...base, claim, fix, disclosure, now }));
+      pill.textContent = fix ? "Paid · fix verified" : "Paid · awaiting fix";
+      pill.classList.toggle("fixed", !!fix);
+      if (!claim) return;
+      for (const [k, v] of [["Paid to", short(claim.hunter)], ["Report hash", short(claim.reportHash)]]) {
         const a = document.createElement("span");
         a.textContent = k;
         const d = document.createElement("span");
