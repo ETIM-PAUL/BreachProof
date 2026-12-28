@@ -3,7 +3,7 @@ export const RPC_URL = "https://soroban-testnet.stellar.org";
 export const NETWORK_PASSPHRASE = "Test SDF Network ; September 2015";
 export const EXPLORER_TX = "https://stellar.expert/explorer/testnet/tx/";
 
-export const BOUNTY_CONTRACT = "CBZ35PKSUAKWABO6KEFKLRJTT3SE42ZJ47D2B3EE6NVY7AYDL3UZFWE7";
+export const BOUNTY_CONTRACT = "CDYWYKBWYCR3Z5DO3SHPGBSSQZWUMNVLNFXPGQUAJDL3STDOUH4JAFF6";
 /** Used only to simulate read-only calls; it just has to be an existing account. */
 export const READ_ACCOUNT = "GARBZVYOIUVUUQLTEZ7CEJYFZJCBOZD7ZY6X24DGBKR4JQACHVH4F75A";
 

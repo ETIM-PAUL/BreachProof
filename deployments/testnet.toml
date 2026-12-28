@@ -33,3 +33,10 @@ bounty_0_create_tx = "54b7791b65a9918feb6afba015a87f242f70ee2d963ac9436f058063f9
 # The macOS build differs (3d5daed2...): register the container's, it produces the proofs.
 exploit_image_id = "0d429d3aaee72a296452c8a7d46b3eee0a08071d33ba0f280163a315bd9bef86"
 report_key = "unset: placeholder until report encryption exists"
+
+# Bounty vault v2 (adds claim records and get_claim); the gate-2 loop runs against this one.
+# The earlier instances (CAVZ..., CBZ35...) hold stranded test funds: no refund function in those versions.
+[bounty-v2]
+contract = "CDYWYKBWYCR3Z5DO3SHPGBSSQZWUMNVLNFXPGQUAJDL3STDOUH4JAFF6"
+verifier = "CCJ5EHJ263ORDXIGTSMHJOFFH7YHKE5FDTRZHV3KGUBS7IV7DKID77YJ"
+max_snapshot_age_ledgers = 17280
