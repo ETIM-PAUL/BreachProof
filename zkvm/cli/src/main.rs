@@ -1,5 +1,6 @@
 //! Hunter CLI: `snapshot` the target's live state, `prove` an exploit against
 //! it, `submit` the proof to claim a bounty.
+mod assist;
 use anyhow::{bail, ensure, Context, Result};
 use clap::{Parser, Subcommand};
 use public_result::PublicResult;
@@ -59,6 +60,11 @@ enum Cmd {
         #[arg(long, default_value = ".")]
         root: String,
     },
+    /// Optional AI helpers (need ANTHROPIC_API_KEY). The model only proposes; everything is checked here.
+    Assist {
+        #[command(subcommand)]
+        cmd: AssistCmd,
+    },
     /// Encrypt a vulnerability report to the protocol's key (see `prove --report`).
     Report {
         #[command(subcommand)]
@@ -87,6 +93,40 @@ enum Cmd {
         /// The receipt proves a fix (see `prove --fix`): verify it on the paid bounty instead of claiming.
         #[arg(long)]
         fix: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum AssistCmd {
+    /// Draft a rule file from a one-line description of what must never happen.
+    Rule {
+        #[arg(long)]
+        describe: String,
+        /// Contract the rule protects.
+        #[arg(long)]
+        target: String,
+        /// Token contract the target holds.
+        #[arg(long)]
+        token: String,
+        #[arg(long, default_value = "out/rule.json")]
+        out: String,
+        /// Match by keywords on this machine; nothing is sent anywhere.
+        #[arg(long)]
+        offline: bool,
+    },
+    /// Turn a Soroban test (Rust source) into a call file, then check it with `prove --dry-run`.
+    Calls {
+        /// The Rust test that performs the attack.
+        #[arg(long)]
+        test: String,
+        /// Your G... account; it signs every call.
+        #[arg(long)]
+        source: String,
+        /// Contracts the calls may touch (the target, and usually its token).
+        #[arg(long, required = true)]
+        contract: Vec<String>,
+        #[arg(long, default_value = "out/calls.json")]
+        out: String,
     },
 }
 
@@ -236,6 +276,36 @@ fn main() -> Result<()> {
             ensure!(status.success(), "proving failed");
             println!("receipt written to {out}");
         }
+        Cmd::Assist { cmd } => match cmd {
+            AssistCmd::Rule { describe, target, token, out, offline } => {
+                let (name, file, why) = if offline {
+                    let (name, why) = assist::offline_rule(&describe)?;
+                    let file = serde_json::json!({ "rule": name, "target": target, "token": token }).to_string();
+                    replay::callfile::parse_rule(&file).map_err(anyhow::Error::msg).context("target or token is not a valid contract address")?;
+                    (name, file, why)
+                } else {
+                    println!("sending your description to the Anthropic API (not the contract addresses)");
+                    let d = assist::draft_rule(&describe, &target, &token, &assist::anthropic)?;
+                    (d.name, d.file, d.why)
+                };
+                if let Some(dir) = std::path::Path::new(&out).parent() {
+                    std::fs::create_dir_all(dir)?;
+                }
+                std::fs::write(&out, &file)?;
+                println!("rule: {name}\nwhy: {why}\nwritten to {out}");
+            }
+            AssistCmd::Calls { test, source, contract, out } => {
+                let src = std::fs::read_to_string(&test).with_context(|| format!("reading {test}"))?;
+                println!("sending {test} and the contract addresses you listed to the Anthropic API");
+                let allowed: Vec<&str> = contract.iter().map(String::as_str).collect();
+                let file = assist::calls_from_test(&src, &source, &allowed, &assist::anthropic)?;
+                if let Some(dir) = std::path::Path::new(&out).parent() {
+                    std::fs::create_dir_all(dir)?;
+                }
+                std::fs::write(&out, &file)?;
+                println!("calls written to {out}\nnext: breachproof prove --calls {out} --rule <rule.json> --dry-run   (the drafted calls are only a proposal until they replay)");
+            }
+        },
         Cmd::Report { cmd } => match cmd {
             ReportCmd::Keygen { secret_out } => {
                 let kp = report::generate_keypair();
