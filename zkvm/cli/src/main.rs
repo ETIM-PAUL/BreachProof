@@ -42,6 +42,9 @@ enum Cmd {
         rule: String,
         #[arg(long, default_value = "out/exploit-receipt.json")]
         out: String,
+        /// Encrypted report (from `report encrypt`). Its sha256 is committed inside the proof.
+        #[arg(long)]
+        report: Option<String>,
         /// Prove directly on this machine (needs Linux x86_64 and the risc0 toolchain)
         /// instead of in the prover container.
         #[arg(long)]
@@ -52,6 +55,11 @@ enum Cmd {
         /// Repository root, where docker/prove-exploit.sh lives.
         #[arg(long, default_value = ".")]
         root: String,
+    },
+    /// Encrypt a vulnerability report to the protocol's key (see `prove --report`).
+    Report {
+        #[command(subcommand)]
+        cmd: ReportCmd,
     },
     /// Submit a receipt to claim a bounty.
     Submit {
@@ -67,10 +75,37 @@ enum Cmd {
         source: String,
         #[arg(long, default_value = "testnet")]
         network: String,
+        /// The encrypted report you will hand over; checked against the hash inside the proof.
+        #[arg(long)]
+        report: Option<String>,
         /// Check the receipt and print what would be sent, without sending.
         #[arg(long)]
         dry_run: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum ReportCmd {
+    /// Protocol side: make a report key pair. Prints the public key to register on the bounty.
+    Keygen {
+        /// Where to write the secret key (hex). Keep it private.
+        #[arg(long)]
+        secret_out: String,
+    },
+    /// Hunter side: encrypt a report file to the protocol's public key.
+    Encrypt {
+        #[arg(long)]
+        report: String,
+        /// The bounty's report key, 64 hex characters.
+        #[arg(long)]
+        key: String,
+        #[arg(long, default_value = "out/report.enc")]
+        out: String,
+    },
+}
+
+fn hex32(s: &str, what: &str) -> Result<[u8; 32]> {
+    hex::decode(s.trim()).ok().and_then(|v| v.try_into().ok()).with_context(|| format!("{what} must be 64 hex characters"))
 }
 
 #[derive(Deserialize)]
@@ -109,7 +144,7 @@ fn main() -> Result<()> {
             println!("snapshot written to {out}");
             println!("  ledger {}  entries {}  hash {}", s.ledger_seq, s.entries.len(), hex::encode(s.hash()));
         }
-        Cmd::Prove { snapshot, calls, rule, out, local, dry_run, root } => {
+        Cmd::Prove { snapshot, calls, rule, out, report, local, dry_run, root } => {
             // Run the exploit natively first: it takes seconds and tells the
             // hunter whether proving (slow) is worth starting.
             let snap = load_snapshot(&snapshot)?;
@@ -118,9 +153,18 @@ fn main() -> Result<()> {
             let rule_spec = callfile::parse_rule(&std::fs::read_to_string(&rule).with_context(|| format!("reading {rule}"))?)
                 .map_err(anyhow::Error::msg)?;
             let hash = snap.hash();
-            let input = ReplayInput { snapshot: snap, expected_snapshot_hash: hash, calls: call_list, rule: rule_spec, report_hash: [0x42; 32] };
+            let report_hash = match &report {
+                Some(f) => report::report_hash(&std::fs::read(f).with_context(|| format!("reading {f}"))?),
+                None => [0x42; 32], // placeholder: no report committed
+            };
+            let input = ReplayInput { snapshot: snap, expected_snapshot_hash: hash, calls: call_list, rule: rule_spec, report_hash };
             let result = replay(&input).map_err(|e| anyhow::anyhow!("exploit failed to replay: {e}"))?;
             println!("native check: {:?}  (snapshot {})", result.verdict, hex::encode(&hash[..6]));
+            if report.is_some() {
+                println!("report hash committed in the proof: {}", hex::encode(report_hash));
+            } else {
+                println!("warning: no --report given; the proof commits to a placeholder, not a report");
+            }
             if result.verdict == Verdict::Holds {
                 bail!("the rule holds for these calls; there is nothing to prove");
             }
@@ -131,21 +175,53 @@ fn main() -> Result<()> {
                 Command::new("cargo")
                     .args(["run", "-p", "host", "--release", "--features", "prove", "--bin", "prove_exploit", "--", &snapshot, &calls, &rule, &out])
                     .current_dir(&root)
+                    .env("REPORT_HASH", hex::encode(report_hash))
                     .env("VERIFIER_SELECTOR", std::env::var("VERIFIER_SELECTOR").unwrap_or_else(|_| "2f34b762".into()))
                     .status()
             } else {
-                Command::new("docker/prove-exploit.sh").args([&snapshot, &calls, &rule, &out]).current_dir(&root).status()
+                Command::new("docker/prove-exploit.sh")
+                    .args([&snapshot, &calls, &rule, &out])
+                    .env("REPORT_HASH", hex::encode(report_hash))
+                    .current_dir(&root)
+                    .status()
             }
             .context("could not start the prover")?;
             ensure!(status.success(), "proving failed");
             println!("receipt written to {out}");
         }
-        Cmd::Submit { contract, id, receipt, source, network, dry_run } => {
+        Cmd::Report { cmd } => match cmd {
+            ReportCmd::Keygen { secret_out } => {
+                let kp = report::generate_keypair();
+                std::fs::write(&secret_out, hex::encode(kp.secret))?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&secret_out, std::fs::Permissions::from_mode(0o600))?;
+                }
+                println!("secret key written to {secret_out} (keep it private)");
+                println!("report key (register this on the bounty): {}", hex::encode(kp.public));
+            }
+            ReportCmd::Encrypt { report: file, key, out } => {
+                let blob = report::encrypt(&hex32(&key, "key")?, &std::fs::read(&file).with_context(|| format!("reading {file}"))?);
+                if let Some(dir) = std::path::Path::new(&out).parent() {
+                    std::fs::create_dir_all(dir)?;
+                }
+                std::fs::write(&out, &blob)?;
+                println!("encrypted report written to {out} ({} bytes)", blob.len());
+                println!("report hash: {}", hex::encode(report::report_hash(&blob)));
+            }
+        },
+        Cmd::Submit { contract, id, receipt, source, network, report, dry_run } => {
             let r: Receipt = serde_json::from_str(&std::fs::read_to_string(&receipt).with_context(|| format!("reading {receipt}"))?)
                 .context("receipt file")?;
             let journal = hex::decode(&r.journal).context("journal is not hex")?;
             let p = PublicResult::decode(&journal).map_err(|e| anyhow::anyhow!("journal does not decode: {e:?}"))?;
             ensure!(p.broken, "the proof says the rule holds; the vault would reject it");
+            if let Some(f) = &report {
+                let h = report::report_hash(&std::fs::read(f).with_context(|| format!("reading {f}"))?);
+                ensure!(h == p.report_hash, "{f} is not the report this proof commits to");
+                println!("report {f} matches the hash in the proof");
+            }
             println!("proof: rule {} broken, snapshot ledger {}, hunter key {}", p.rule_id, p.ledger_seq, hex::encode(&p.hunter[..6]));
             let args = [
                 "contract", "invoke", "--id", &contract, "--source", &source, "--network", &network, "--",

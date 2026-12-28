@@ -13,6 +13,7 @@ path = "src/main.rs"
 replay = { path = "../replay", features = ["callfile"] }
 snapshot = { path = "../../crates/snapshot" }
 public-result = { path = "../../crates/public-result" }
+report = { path = "../../crates/report" }
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
