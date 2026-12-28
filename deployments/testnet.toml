@@ -65,3 +65,18 @@ prove_seconds = 8974
 cycles = 7897088
 paid_stroops = 200000000
 damage_bps = 6153
+
+# Final deployment (28 Dec 2026): official prover program from the container build,
+# duplicate blocking, rule library, proven fix, disclosure clock, hunter record, cancel.
+[bounty-final]
+contract = "CCX3DETT6GFB3LETKVGPUJ6HLMLXVLQVEBYMFRWLOAWIR6U7KA6PJUW5"
+verifier = "CCJ5EHJ263ORDXIGTSMHJOFFH7YHKE5FDTRZHV3KGUBS7IV7DKID77YJ"
+image_id = "c83a67f39dd6823f94560175400c3c28e4672d0c55903625a5572a3346032e5d"
+max_snapshot_age_ledgers = 17280
+
+[demo-vault-final]
+vault = "CAAT3UWS7XFTZ6Q5UQKB6J7TAF6X4D3LVKXURPXHYOJXY7Q6XBOBADOJ"
+token = "CC36I4F5O7XRTYHRFCV3AVWHU5XUF74M553Z6KQRVN6LNIFHKL2QBONO"
+assets = 1300000
+shares = 130000
+victim_shares = 80000

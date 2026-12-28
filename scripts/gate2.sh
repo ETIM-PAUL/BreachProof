@@ -13,9 +13,9 @@ cd "$(dirname "$0")/.."
 HUNTER=${HUNTER:-bp-hunter}; OWNER=${OWNER:-breachproof-deployer}; NET=testnet
 B=target/release/breachproof
 [ -x "$B" ] || cargo build --release -p breachproof-cli
-BOUNTY=$(awk '/^\[bounty-v3\]/{f=1} f&&/^contract/{print;exit}' deployments/testnet.toml | cut -d'"' -f2)
+BOUNTY=$(awk '/^\[bounty-final\]/{f=1} f&&/^contract/{print;exit}' deployments/testnet.toml | cut -d'"' -f2)
 XLM=CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC
-VAULT=CDWSDCCCCECVE7WPID2BRKPXPP67WLCZNSWRN2SUIRGX6XJB7RBPQLKP
+VAULT=$(awk '/^\[demo-vault-final\]/{f=1} f&&/^vault/{print;exit}' deployments/testnet.toml | cut -d'"' -f2)
 TOKEN=CC36I4F5O7XRTYHRFCV3AVWHU5XUF74M553Z6KQRVN6LNIFHKL2QBONO
 W=out/gate2/$(date +%Y%m%d-%H%M%S); mkdir -p "$W"
 step() { printf '\n== %s\n' "$*"; }
