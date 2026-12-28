@@ -24,6 +24,7 @@ const posted = await postBounty(
     imageId: EXPLOIT_IMAGE_ID,
     reportKey: "683e386721661915c615d4042a63d4f348d50db841fa51c76da421590a0b464e",
     pauseOnClaim: true,
+    patchWindow: 241_920,
   },
   (s) => console.log(" ", s),
 );

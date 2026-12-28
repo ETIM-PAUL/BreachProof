@@ -1,6 +1,6 @@
 import { getAddress, requestAccess, signTransaction } from "@stellar/freighter-api";
 import {
-  type BountyView, type Signer, fetchWasmHash, getClaim, getFix, listBounties, postBounty, trackClaim, xlmToStroops,
+  type BountyView, type Signer, fetchWasmHash, getClaim, getDisclosure, getFix, latestLedger, countdown, listBounties, postBounty, trackClaim, xlmToStroops,
 } from "./chain.ts";
 import { DEMO, EXPLORER_TX, EXPLOIT_IMAGE_ID, NATIVE_XLM_CONTRACT, NETWORK_PASSPHRASE } from "./config.ts";
 
@@ -176,6 +176,19 @@ function card(b: BountyView): HTMLElement {
         kv.append(a, d);
       }
     });
+    Promise.all([getDisclosure(b.id), latestLedger()]).then(([d, now]) => {
+      if (!d) return;
+      const c = countdown(d, now);
+      const text =
+        c.state === "fixed" ? (c.inTime ? "Fixed in time" : "Fixed late")
+        : c.state === "embargoed" ? `Patch deadline in ${c.text}`
+        : `Deadline passed: hunter may publish (${c.text})`;
+      const a = document.createElement("span");
+      a.textContent = "Disclosure";
+      const v = document.createElement("span");
+      v.textContent = text;
+      kv.append(a, v);
+    });
     getFix(b.id).then((f) => {
       pill.textContent = f ? "Paid · fix verified" : "Paid · awaiting fix";
       pill.classList.toggle("fixed", !!f);
@@ -211,6 +224,7 @@ async function submit(ev: Event) {
         imageId: input("image").value,
         reportKey: input("reportKey").value,
         pauseOnClaim: input("pause").checked,
+        patchWindow: Number($<HTMLSelectElement>("window").value),
       },
       (s) => setStatus(s),
     );

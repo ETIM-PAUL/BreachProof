@@ -26,7 +26,13 @@
             <input id="reward" value="100" inputmode="decimal" />
           </label>
           <label>Rule
-            <select id="rule"><option value="1">Solvency: no theft, no share-price drain</option></select>
+            <select id="rule">
+              <option value="1">Solvency: no theft, no share-price drain</option>
+              <option value="2">Supply conservation: no tokens from nowhere</option>
+              <option value="3">Fixed admin: the admin never changes</option>
+              <option value="4">No transfer without auth: nobody&rsquo;s tokens move unsigned</option>
+              <option value="5">No locked funds: nothing is left unclaimable</option>
+            </select>
           </label>
         </div>
 
@@ -51,6 +57,14 @@
         </label>
         <details>
           <summary>Advanced</summary>
+          <label>Time to patch after a claim
+            <select id="window">
+              <option value="120960">7 days</option>
+              <option value="241920" selected>14 days</option>
+              <option value="518400">30 days</option>
+              <option value="1555200">90 days</option>
+            </select>
+          </label>
           <label>Reward token
             <input id="rewardToken" spellcheck="false" />
           </label>

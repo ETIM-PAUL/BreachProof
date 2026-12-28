@@ -56,7 +56,7 @@ stellar contract fetch --id $VAULT --network $NET --out-file "$W/vault.wasm" 2>/
 WASM=$(shasum -a 256 "$W/vault.wasm" | cut -d' ' -f1)
 ID=$(inv --source "$OWNER" -- create_bounty --owner "$OWNER" --reward_token $XLM --reward 200000000 \
   --target_contract "$(hex32 $VAULT)" --target_wasm_hash "$WASM" --rule_id 1 --rule_token "$(hex32 $TOKEN)" \
-  --image_id "$IMAGE" --report_key "$KEY" --pause_on_claim true | tail -1 | tr -d '"')
+  --image_id "$IMAGE" --report_key "$KEY" --pause_on_claim true --patch_window 17280 | tail -1 | tr -d '"')
 echo "bounty id $ID"
 
 step "6. hunter claims"
@@ -73,6 +73,10 @@ echo "report hash on-chain matches the encrypted report"
 grep -q '"paused":true' "$W/claim.json" || { echo "FAIL: the claim record says the target was not paused"; exit 1; }
 [ "$(vlt --source "$HUNTER" -- paused)" = true ] || { echo "FAIL: the vault is not paused"; exit 1; }
 echo "target paused in the same transaction as the payout"
+inv --source "$HUNTER" -- disclosure --id "$ID" | tee "$W/disclosure.json"
+grep -q '"publishable":false' "$W/disclosure.json" || { echo "FAIL: the disclosure clock is not running"; exit 1; }
+grep -q '"fixed":false' "$W/disclosure.json" || { echo "FAIL: the bounty claims to be fixed already"; exit 1; }
+echo "disclosure clock is running: the hunter may not publish yet"
 
 step "8. protocol reads the report using the hash from the chain"
 $B report decrypt --secret "$W/protocol.key" --report "$W/report.enc" --contract "$BOUNTY" --id "$ID" --source "$HUNTER" --out "$W/report.out"

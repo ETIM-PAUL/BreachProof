@@ -85,6 +85,9 @@
                 },
                 {
                   "bool": false
+                },
+                {
+                  "u32": 1000
                 }
               ]
             }
@@ -153,6 +156,9 @@
                 },
                 {
                   "bool": false
+                },
+                {
+                  "u32": 1000
                 }
               ]
             }
@@ -221,6 +227,9 @@
                 },
                 {
                   "bool": false
+                },
+                {
+                  "u32": 1000
                 }
               ]
             }
@@ -289,6 +298,9 @@
                 },
                 {
                   "bool": false
+                },
+                {
+                  "u32": 1000
                 }
               ]
             }
@@ -357,6 +369,9 @@
                 },
                 {
                   "bool": false
+                },
+                {
+                  "u32": 1000
                 }
               ]
             }
@@ -598,6 +613,14 @@
                   },
                   {
                     "key": {
+                      "symbol": "patch_window"
+                    },
+                    "val": {
+                      "u32": 1000
+                    }
+                  },
+                  {
+                    "key": {
                       "symbol": "pause_on_claim"
                     },
                     "val": {
@@ -714,6 +737,14 @@
                     },
                     "val": {
                       "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M"
+                    }
+                  },
+                  {
+                    "key": {
+                      "symbol": "patch_window"
+                    },
+                    "val": {
+                      "u32": 1000
                     }
                   },
                   {
@@ -838,6 +869,14 @@
                   },
                   {
                     "key": {
+                      "symbol": "patch_window"
+                    },
+                    "val": {
+                      "u32": 1000
+                    }
+                  },
+                  {
+                    "key": {
                       "symbol": "pause_on_claim"
                     },
                     "val": {
@@ -958,6 +997,14 @@
                   },
                   {
                     "key": {
+                      "symbol": "patch_window"
+                    },
+                    "val": {
+                      "u32": 1000
+                    }
+                  },
+                  {
+                    "key": {
                       "symbol": "pause_on_claim"
                     },
                     "val": {
@@ -1074,6 +1121,14 @@
                     },
                     "val": {
                       "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M"
+                    }
+                  },
+                  {
+                    "key": {
+                      "symbol": "patch_window"
+                    },
+                    "val": {
+                      "u32": 1000
                     }
                   },
                   {

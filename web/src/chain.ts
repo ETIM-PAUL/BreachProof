@@ -68,6 +68,8 @@ export interface NewBounty {
   imageId: string;
   reportKey: string;
   pauseOnClaim: boolean;
+  /** Ledgers the protocol has to patch after a claim before the hunter may publish. */
+  patchWindow: number;
 }
 
 const bytes32 = (b: Uint8Array) => xdr.ScVal.scvBytes(b as never);
@@ -85,6 +87,7 @@ export function createBountyOp(owner: string, b: NewBounty, contract = BOUNTY_CO
     bytes32(hexToBytes(b.imageId, "image id")),
     bytes32(hexToBytes(b.reportKey, "report key")),
     nativeToScVal(b.pauseOnClaim, { type: "bool" }),
+    nativeToScVal(b.patchWindow, { type: "u32" }),
   );
 }
 
@@ -217,13 +220,14 @@ export interface ClaimRecordView {
   paid: bigint;
   reportHash: string;
   claimedAt: number;
+  patchDeadline: number;
 }
 
 /** The on-chain record of a paid claim, or null when the deployed contract has none. */
 export async function getClaim(id: number): Promise<ClaimRecordView | null> {
   try {
     const c = (await read("get_claim", nativeToScVal(id, { type: "u32" }))) as Record<string, any>;
-    return { hunter: String(c.hunter), paid: BigInt(c.paid), reportHash: bytesToHex(Uint8Array.from(c.report_hash)), claimedAt: Number(c.claimed_at) };
+    return { hunter: String(c.hunter), paid: BigInt(c.paid), reportHash: bytesToHex(Uint8Array.from(c.report_hash)), claimedAt: Number(c.claimed_at), patchDeadline: Number(c.patch_deadline) };
   } catch {
     return null;
   }
@@ -243,4 +247,47 @@ export async function getFix(id: number): Promise<FixRecordView | null> {
   } catch {
     return null;
   }
+}
+
+export interface DisclosureView {
+  deadline: number;
+  fixed: boolean;
+  fixedInTime: boolean;
+  publishable: boolean;
+}
+
+export async function getDisclosure(id: number): Promise<DisclosureView | null> {
+  try {
+    const d = (await read("disclosure", nativeToScVal(id, { type: "u32" }))) as Record<string, any>;
+    return { deadline: Number(d.deadline), fixed: Boolean(d.fixed), fixedInTime: Boolean(d.fixed_in_time), publishable: Boolean(d.publishable) };
+  } catch {
+    return null;
+  }
+}
+
+export async function latestLedger(): Promise<number> {
+  return (await server.getLatestLedger()).sequence;
+}
+
+export const SECONDS_PER_LEDGER = 5;
+
+export type Countdown =
+  | { state: "fixed"; inTime: boolean }
+  | { state: "embargoed"; ledgersLeft: number; text: string }
+  | { state: "publishable"; text: string };
+
+/** "3d 4h", "5h 12m", "9m": a ledger count as a human duration. */
+export function duration(ledgers: number): string {
+  const s = Math.max(0, ledgers) * SECONDS_PER_LEDGER;
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m`;
+}
+
+/** What the card shows for a paid bounty, given the chain's disclosure record and the current ledger. */
+export function countdown(d: DisclosureView, now: number): Countdown {
+  if (d.fixed) return { state: "fixed", inTime: d.fixedInTime };
+  if (d.publishable || now > d.deadline) return { state: "publishable", text: `deadline passed ${duration(now - d.deadline)} ago` };
+  return { state: "embargoed", ledgersLeft: d.deadline - now, text: duration(d.deadline - now) };
 }

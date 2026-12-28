@@ -70,7 +70,7 @@ mod create {
 
     fn create(c: &Ctx, reward: i128, rule_id: u32) -> u32 {
         let b = |x: u8| BytesN::from_array(&c.env, &[x; 32]);
-        c.bounty.create_bounty(&c.owner, &c.token.address, &reward, &b(1), &b(2), &rule_id, &b(3), &b(4), &b(5), &false)
+        c.bounty.create_bounty(&c.owner, &c.token.address, &reward, &b(1), &b(2), &rule_id, &b(3), &b(4), &b(5), &false, &1_000)
     }
 
     #[test]
@@ -104,6 +104,16 @@ mod create {
     }
 
     #[test]
+    fn the_patch_window_must_be_sensible() {
+        let c = setup();
+        let b = |x: u8| BytesN::from_array(&c.env, &[x; 32]);
+        for (w, ok) in [(0u32, false), (1, true), (MAX_PATCH_WINDOW, true), (MAX_PATCH_WINDOW + 1, false)] {
+            let r = c.bounty.try_create_bounty(&c.owner, &c.token.address, &10, &b(1), &b(2), &1, &b(3), &b(4), &b(5), &false, &w);
+            assert_eq!(r.is_ok(), ok, "window {w}");
+        }
+    }
+
+    #[test]
     #[should_panic(expected = "reward must be positive")]
     fn zero_reward_is_rejected() {
         create(&setup(), 0, 1);
@@ -121,14 +131,14 @@ mod create {
         for rule in 1..=5 {
             assert_eq!(c.bounty.get_bounty(&create(&c, 100, rule)).rule_id, rule);
         }
-        assert!(c.bounty.try_create_bounty(&c.owner, &c.token.address, &100, &BytesN::from_array(&c.env, &[1; 32]), &BytesN::from_array(&c.env, &[2; 32]), &6, &BytesN::from_array(&c.env, &[3; 32]), &BytesN::from_array(&c.env, &[4; 32]), &BytesN::from_array(&c.env, &[5; 32]), &false).is_err());
+        assert!(c.bounty.try_create_bounty(&c.owner, &c.token.address, &100, &BytesN::from_array(&c.env, &[1; 32]), &BytesN::from_array(&c.env, &[2; 32]), &6, &BytesN::from_array(&c.env, &[3; 32]), &BytesN::from_array(&c.env, &[4; 32]), &BytesN::from_array(&c.env, &[5; 32]), &false, &1_000).is_err());
     }
 
     #[test]
     fn an_owner_who_cannot_fund_the_reward_cannot_create_it() {
         let c = setup();
         let b = |x: u8| BytesN::from_array(&c.env, &[x; 32]);
-        let r = c.bounty.try_create_bounty(&c.owner, &c.token.address, &1_001, &b(1), &b(2), &1, &b(3), &b(4), &b(5), &false);
+        let r = c.bounty.try_create_bounty(&c.owner, &c.token.address, &1_001, &b(1), &b(2), &1, &b(3), &b(4), &b(5), &false, &1_000);
         assert!(r.is_err());
         assert_eq!(c.bounty.bounty_count(), 0);
         assert_eq!(c.token.balance(&c.owner), 1_000);
@@ -139,7 +149,7 @@ mod create {
         let c = setup();
         c.env.mock_auths(&[]);
         let b = |x: u8| BytesN::from_array(&c.env, &[x; 32]);
-        assert!(c.bounty.try_create_bounty(&c.owner, &c.token.address, &100, &b(1), &b(2), &1, &b(3), &b(4), &b(5), &false).is_err());
+        assert!(c.bounty.try_create_bounty(&c.owner, &c.token.address, &100, &b(1), &b(2), &1, &b(3), &b(4), &b(5), &false, &1_000).is_err());
     }
 
     #[test]
@@ -193,7 +203,7 @@ mod claim {
         let id = env.register(Bounty, (verifier, 100u32));
         let bounty = BountyClient::new(&env, &id);
         let b = |x: [u8; 32]| BytesN::from_array(&env, &x);
-        bounty.create_bounty(&owner, &sac.address(), &600, &b(TARGET), &b(CODE), &1, &b(RULE_TOKEN), &b(IMAGE), &b([5; 32]), &false);
+        bounty.create_bounty(&owner, &sac.address(), &600, &b(TARGET), &b(CODE), &1, &b(RULE_TOKEN), &b(IMAGE), &b([5; 32]), &false, &1_000);
         let token = TokenClient::new(&env, &sac.address());
         add_trustline(&env, &token);
         Ctx { bounty, token, env }
@@ -294,7 +304,7 @@ mod claim {
         let owner = Address::generate(&c.env);
         StellarAssetClient::new(&c.env, &c.token.address).mint(&owner, &1_000);
         let b = |x: [u8; 32]| BytesN::from_array(&c.env, &x);
-        c.bounty.create_bounty(&owner, &c.token.address, &300, &b(TARGET), &b(code), &1, &b(RULE_TOKEN), &b(IMAGE), &b([5; 32]), &false);
+        c.bounty.create_bounty(&owner, &c.token.address, &300, &b(TARGET), &b(code), &1, &b(RULE_TOKEN), &b(IMAGE), &b([5; 32]), &false, &1_000);
     }
 
     fn try_claim_on(c: &Ctx, id: u32, r: &PublicResult) -> bool {
@@ -412,6 +422,54 @@ mod claim {
         let mut bad = seal(&c.env, &j);
         bad.set(0, 0xFF);
         assert!(c.bounty.try_verify_fix(&0, &bad, &j).is_err());
+    }
+
+    #[test]
+    fn a_paid_claim_starts_the_disclosure_clock() {
+        let c = setup();
+        let j = journal(&c.env, &good(&c.env));
+        c.bounty.claim(&0, &seal(&c.env, &j), &j);
+        let claim = c.bounty.get_claim(&0);
+        assert_eq!(claim.patch_deadline, LEDGER + 1_000);
+        let d = c.bounty.disclosure(&0);
+        assert_eq!((d.deadline, d.fixed, d.publishable), (LEDGER + 1_000, false, false));
+        // The last ledger of the window is still embargoed; the next one is not.
+        c.env.ledger().set_sequence_number(LEDGER + 1_000);
+        assert!(!c.bounty.disclosure(&0).publishable);
+        c.env.ledger().set_sequence_number(LEDGER + 1_001);
+        assert!(c.bounty.disclosure(&0).publishable);
+    }
+
+    #[test]
+    fn a_proven_fix_releases_the_hunter_early_and_records_whether_it_was_in_time() {
+        let (c, fix) = claimed_then_fixed();
+        assert!(!c.bounty.disclosure(&0).publishable);
+        assert!(try_fix(&c, &fix));
+        let d = c.bounty.disclosure(&0);
+        assert!(d.fixed && d.fixed_in_time && d.publishable);
+        assert!(c.bounty.get_fix(&0).unwrap().in_time);
+    }
+
+    #[test]
+    fn a_late_fix_is_recorded_as_late() {
+        let c = setup();
+        let j = journal(&c.env, &good(&c.env));
+        c.bounty.claim(&0, &seal(&c.env, &j), &j);
+        c.env.ledger().set_sequence_number(LEDGER + 1_050);
+        let mut fix = good(&c.env);
+        fix.ledger_seq = LEDGER + 1_040;
+        fix.target_wasm_hash = [0x66; 32];
+        fix.broken = false;
+        fix.reason = 0;
+        assert!(try_fix(&c, &fix));
+        let d = c.bounty.disclosure(&0);
+        assert!(d.fixed && !d.fixed_in_time && d.publishable);
+    }
+
+    #[test]
+    #[should_panic(expected = "no claim on this bounty")]
+    fn disclosure_needs_a_claim() {
+        setup().bounty.disclosure(&0);
     }
 
     #[test]
@@ -583,7 +641,7 @@ mod claim {
             bytes.slice(bytes.len() - 32..).copy_into_slice(&mut raw);
             raw
         };
-        bounty.create_bounty(&owner, &sac.address(), &600, &b(target), &b(CODE), &1, &b(RULE_TOKEN), &b(IMAGE), &b([5; 32]), &pause);
+        bounty.create_bounty(&owner, &sac.address(), &600, &b(target), &b(CODE), &1, &b(RULE_TOKEN), &b(IMAGE), &b([5; 32]), &pause, &1_000);
         let c = Ctx { bounty, token, env };
         add_trustline(&c.env, &c.token);
         (c, vault)

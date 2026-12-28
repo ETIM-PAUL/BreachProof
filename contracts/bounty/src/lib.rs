@@ -82,6 +82,8 @@ pub struct BountyData {
     /// Pause the target (call its `pause()`) when a claim pays. The target must
     /// have named this contract as its guardian.
     pub pause_on_claim: bool,
+    /// Ledgers the protocol has to patch after a claim pays, before the hunter may publish.
+    pub patch_window: u32,
     pub status: Status,
 }
 
@@ -140,7 +142,25 @@ pub struct ClaimRecord {
     pub claimed_at: u32,
     /// Whether the target was paused by this claim.
     pub paused: bool,
+    /// Ledger after which the hunter may publish, if no fix was proven by then.
+    pub patch_deadline: u32,
 }
+
+/// Where a paid finding stands in responsible disclosure.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Disclosure {
+    pub deadline: u32,
+    /// A fix proof was verified.
+    pub fixed: bool,
+    /// The fix was proven by the deadline. Meaningless until `fixed`.
+    pub fixed_in_time: bool,
+    /// The hunter may publish: the target is fixed, or the deadline has passed.
+    pub publishable: bool,
+}
+
+/// Longest patch window a bounty may set: about 90 days of ledgers.
+pub const MAX_PATCH_WINDOW: u32 = 1_555_200;
 
 /// Proof that the exploit no longer works on the patched target.
 #[contracttype]
@@ -150,6 +170,8 @@ pub struct FixRecord {
     pub fixed_wasm_hash: BytesN<32>,
     pub snapshot_hash: BytesN<32>,
     pub verified_at: u32,
+    /// Verified by the patch deadline.
+    pub in_time: bool,
 }
 
 #[contracttype]
@@ -197,10 +219,12 @@ impl Bounty {
         image_id: BytesN<32>,
         report_key: BytesN<32>,
         pause_on_claim: bool,
+        patch_window: u32,
     ) -> u32 {
         owner.require_auth();
         assert!(reward > 0, "reward must be positive");
         assert!((1..=5).contains(&rule_id), "unknown rule");
+        assert!((1..=MAX_PATCH_WINDOW).contains(&patch_window), "bad patch window");
 
         token::Client::new(&env, &reward_token).transfer(&owner, &env.current_contract_address(), &reward);
 
@@ -220,6 +244,7 @@ impl Bounty {
                 image_id,
                 report_key,
                 pause_on_claim,
+                patch_window,
                 status: Status::Open,
             },
         );
@@ -291,6 +316,7 @@ impl Bounty {
             snapshot_hash: r.snapshot_hash,
             claimed_at: now,
             paused,
+            patch_deadline: now.saturating_add(b.patch_window),
         };
         env.storage().persistent().set(&seen, &id);
         bump(&env, &seen);
@@ -329,11 +355,30 @@ impl Bounty {
         let verifier: Address = env.storage().instance().get(&Key::Verifier).unwrap();
         VerifierClient::new(&env, &verifier).verify(&seal, &b.image_id, &digest);
 
-        let record = FixRecord { fixed_wasm_hash: r.target_wasm_hash, snapshot_hash: r.snapshot_hash, verified_at: now };
+        let record = FixRecord {
+            fixed_wasm_hash: r.target_wasm_hash,
+            snapshot_hash: r.snapshot_hash,
+            verified_at: now,
+            in_time: now <= claim.patch_deadline,
+        };
         let key = Key::Fix(id);
         env.storage().persistent().set(&key, &record);
         bump(&env, &key);
         env.events().publish((Symbol::new(&env, "fixed"), id), record.fixed_wasm_hash);
+    }
+
+    /// The disclosure clock of a paid bounty: the patch deadline, whether the fix
+    /// was proven (and in time), and whether the hunter may now publish.
+    pub fn disclosure(env: Env, id: u32) -> Disclosure {
+        let claim: ClaimRecord = env.storage().persistent().get(&Key::Claim(id)).expect("no claim on this bounty");
+        let fix: Option<FixRecord> = env.storage().persistent().get(&Key::Fix(id));
+        let fixed = fix.is_some();
+        Disclosure {
+            deadline: claim.patch_deadline,
+            fixed,
+            fixed_in_time: fix.map(|f| f.in_time).unwrap_or(false),
+            publishable: fixed || env.ledger().sequence() > claim.patch_deadline,
+        }
     }
 
     /// The fix proof for a bounty, if one was verified.

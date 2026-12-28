@@ -86,6 +86,9 @@
                 },
                 {
                   "bool": false
+                },
+                {
+                  "u32": 1000
                 }
               ]
             }
@@ -295,6 +298,14 @@
                   },
                   {
                     "key": {
+                      "symbol": "patch_window"
+                    },
+                    "val": {
+                      "u32": 1000
+                    }
+                  },
+                  {
+                    "key": {
                       "symbol": "pause_on_claim"
                     },
                     "val": {
@@ -435,6 +446,14 @@
                     },
                     "val": {
                       "i128": "600"
+                    }
+                  },
+                  {
+                    "key": {
+                      "symbol": "patch_deadline"
+                    },
+                    "val": {
+                      "u32": 2000
                     }
                   },
                   {

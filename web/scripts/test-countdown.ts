@@ -1,0 +1,12 @@
+import { countdown, duration } from "../src/chain.ts";
+const eq = (a: unknown, b: unknown, m: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) { console.error("FAIL", m, a, b); process.exit(1); } };
+eq(duration(17280), "1d 0h", "one day");
+eq(duration(720), "1h 0m", "an hour");
+eq(duration(12), "1m", "a minute");
+const d = { deadline: 1000, fixed: false, fixedInTime: false, publishable: false };
+eq(countdown(d, 400), { state: "embargoed", ledgersLeft: 600, text: "50m" }, "embargoed");
+eq(countdown({ ...d, publishable: true }, 1000 + 17280).state, "publishable", "flagged publishable");
+eq(countdown(d, 1500).state, "publishable", "past the deadline");
+eq(countdown({ ...d, fixed: true, fixedInTime: true }, 400), { state: "fixed", inTime: true }, "fixed in time");
+eq(countdown({ ...d, fixed: true }, 5000), { state: "fixed", inTime: false }, "fixed late");
+console.log("countdown ok");
