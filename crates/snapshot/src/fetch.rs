@@ -137,3 +137,23 @@ pub fn fetch(rpc_url: &str, passphrase: &str, keys: Vec<LedgerKey>) -> Result<Sn
     let (protocol_version, close_time) = latest_ledger_info(rpc_url)?;
     Ok(Snapshot { network_id: network_id(passphrase), ledger_seq: latest, protocol_version, close_time, entries })
 }
+
+/// Ledger keys from the textual forms the CLIs accept: contract IDs,
+/// `CONTRACT:Name:ADDRESS` and `ACCOUNT:CODE:ISSUER`.
+pub fn keys_from_specs(contracts: &[String], data: &[String], trustlines: &[String]) -> Result<Vec<LedgerKey>> {
+    let mut k = Vec::new();
+    for c in contracts {
+        k.push(instance_key(c)?);
+    }
+    for d in data {
+        let p: Vec<&str> = d.split(':').collect();
+        anyhow::ensure!(p.len() == 3, "--data expects CONTRACT:Name:ADDRESS, got {d}");
+        k.push(named_address_key(p[0], p[1], p[2])?);
+    }
+    for t in trustlines {
+        let p: Vec<&str> = t.split(':').collect();
+        anyhow::ensure!(p.len() == 3, "--trustline expects ACCOUNT:CODE:ISSUER, got {t}");
+        k.push(trustline_key(p[0], p[1], p[2])?);
+    }
+    Ok(k)
+}

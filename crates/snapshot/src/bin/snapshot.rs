@@ -47,28 +47,10 @@ enum Cmd {
     },
 }
 
-fn keys(contracts: &[String], data: &[String], trustlines: &[String]) -> Result<Vec<stellar_xdr::LedgerKey>> {
-    let mut k = Vec::new();
-    for c in contracts {
-        k.push(fetch::instance_key(c)?);
-    }
-    for d in data {
-        let p: Vec<&str> = d.split(':').collect();
-        anyhow::ensure!(p.len() == 3, "--data expects CONTRACT:Name:ADDRESS, got {d}");
-        k.push(fetch::named_address_key(p[0], p[1], p[2])?);
-    }
-    for t in trustlines {
-        let p: Vec<&str> = t.split(':').collect();
-        anyhow::ensure!(p.len() == 3, "--trustline expects ACCOUNT:CODE:ISSUER, got {t}");
-        k.push(fetch::trustline_key(p[0], p[1], p[2])?);
-    }
-    Ok(k)
-}
-
 fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::Fetch { rpc, passphrase, contract, data, trustline, out } => {
-            let s = fetch::fetch(&rpc, &passphrase, keys(&contract, &data, &trustline)?)?;
+            let s = fetch::fetch(&rpc, &passphrase, fetch::keys_from_specs(&contract, &data, &trustline)?)?;
             std::fs::write(&out, serde_json::to_string_pretty(&s)?)?;
             println!("ledger {} entries {} hash {}", s.ledger_seq, s.entries.len(), hex::encode(s.hash()));
         }
@@ -78,7 +60,7 @@ fn main() -> Result<()> {
         }
         Cmd::Check { file, rpc, contract, data, trustline } => {
             let old: Snapshot = serde_json::from_str(&std::fs::read_to_string(file)?)?;
-            let new = fetch::fetch(&rpc, TESTNET_PASSPHRASE, keys(&contract, &data, &trustline)?)?;
+            let new = fetch::fetch(&rpc, TESTNET_PASSPHRASE, fetch::keys_from_specs(&contract, &data, &trustline)?)?;
             println!("{}", if old.same_state(&new) { "same state" } else { "STATE CHANGED" });
         }
     }
