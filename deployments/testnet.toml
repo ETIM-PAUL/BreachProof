@@ -40,3 +40,17 @@ report_key = "unset: placeholder until report encryption exists"
 contract = "CDYWYKBWYCR3Z5DO3SHPGBSSQZWUMNVLNFXPGQUAJDL3STDOUH4JAFF6"
 verifier = "CCJ5EHJ263ORDXIGTSMHJOFFH7YHKE5FDTRZHV3KGUBS7IV7DKID77YJ"
 max_snapshot_age_ledgers = 17280
+
+# Bounty vault v3 (tiered payouts, pause on claim) and demo vault v2 (admin, guardian, pause).
+# The vault's guardian is this bounty contract. Live demo inputs are in demo/.
+[bounty-v3]
+contract = "CDR6ONPP6VZVIYCRJDNHP2NWPAIGNQLNHJX6LR5ATTRG6XCRCXR6GENR"
+verifier = "CCJ5EHJ263ORDXIGTSMHJOFFH7YHKE5FDTRZHV3KGUBS7IV7DKID77YJ"
+max_snapshot_age_ledgers = 17280
+
+[demo-vault-v2]
+vault = "CDWSDCCCCECVE7WPID2BRKPXPP67WLCZNSWRN2SUIRGX6XJB7RBPQLKP"
+token = "CC36I4F5O7XRTYHRFCV3AVWHU5XUF74M553Z6KQRVN6LNIFHKL2QBONO"
+assets = 1300000
+shares = 130000
+victim_shares = 80000

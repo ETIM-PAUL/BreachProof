@@ -57,3 +57,6 @@ form.inline { display: flex; gap: 8px; background: none; border: 0; padding: 0; 
 #trackmsg.ok { color: var(--good); } #trackmsg.err { color: var(--bad); }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .steps li.active::before { animation: none; } }
+
+label.check { display: flex; gap: 10px; align-items: flex-start; font-weight: 600; }
+label.check input { width: auto; margin-top: 3px; }

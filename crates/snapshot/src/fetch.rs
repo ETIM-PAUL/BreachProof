@@ -62,13 +62,27 @@ struct Raw {
     live_until: Option<u32>,
 }
 
+/// POST a JSON-RPC request, retrying dropped connections (public RPC nodes drop some).
+fn post(url: &str, body: serde_json::Value) -> Result<serde_json::Value> {
+    let mut last = None;
+    for attempt in 0..4 {
+        match ureq::post(url).send_json(body.clone()) {
+            Ok(r) => return Ok(r.into_json()?),
+            Err(e @ ureq::Error::Status(..)) => return Err(e.into()),
+            Err(e) => {
+                last = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(500 * (attempt + 1)));
+            }
+        }
+    }
+    Err(last.expect("at least one attempt").into())
+}
+
 fn rpc(url: &str, keys: &[LedgerKey]) -> Result<(u32, Vec<Raw>)> {
     let b64: Vec<String> = keys.iter().map(|k| k.to_xdr_base64(Limits::none())).collect::<Result<_, _>>()?;
-    let resp: serde_json::Value = ureq::post(url)
-        .send_json(serde_json::json!({
-            "jsonrpc": "2.0", "id": 1, "method": "getLedgerEntries", "params": { "keys": b64 }
-        }))?
-        .into_json()?;
+    let resp = post(url, serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "getLedgerEntries", "params": { "keys": b64 }
+    }))?;
     if let Some(e) = resp.get("error") {
         bail!("rpc error: {e}");
     }
@@ -97,9 +111,7 @@ fn rpc(url: &str, keys: &[LedgerKey]) -> Result<(u32, Vec<Raw>)> {
 }
 
 fn latest_ledger_info(url: &str) -> Result<(u32, u64)> {
-    let r: serde_json::Value = ureq::post(url)
-        .send_json(serde_json::json!({"jsonrpc":"2.0","id":1,"method":"getLatestLedger"}))?
-        .into_json()?;
+    let r = post(url, serde_json::json!({"jsonrpc":"2.0","id":1,"method":"getLatestLedger"}))?;
     let r = &r["result"];
     Ok((
         r["protocolVersion"].as_u64().context("protocolVersion")? as u32,

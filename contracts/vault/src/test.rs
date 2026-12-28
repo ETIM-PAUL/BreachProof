@@ -8,15 +8,17 @@ struct Ctx<'a> {
     vault: VaultClient<'a>,
     token: TokenClient<'a>,
     mint: StellarAssetClient<'a>,
+    admin: Address,
 }
 
 fn setup<'a>() -> Ctx<'a> {
     let env = Env::default();
     env.mock_all_auths();
+    let sac = env.register_stellar_asset_contract_v2(Address::generate(&env));
     let admin = Address::generate(&env);
-    let sac = env.register_stellar_asset_contract_v2(admin);
-    let vault_id = env.register(Vault, (sac.address(),));
+    let vault_id = env.register(Vault, (sac.address(), admin.clone()));
     Ctx {
+        admin,
         vault: VaultClient::new(&env, &vault_id),
         token: TokenClient::new(&env, &sac.address()),
         mint: StellarAssetClient::new(&env, &sac.address()),
@@ -74,4 +76,54 @@ fn bug2_rounding_up_mints_more_value_than_paid() {
     // The loss lands on Alice.
     let alice_out = c.vault.withdraw(&alice, &1_000, &alice);
     assert!(alice_out < 10_000, "alice got {alice_out}");
+}
+
+mod pause {
+    use super::*;
+
+    #[test]
+    fn a_guardian_can_pause_and_nobody_can_use_the_vault_until_the_admin_resumes() {
+        let c = setup();
+        let guardian = Address::generate(&c.env);
+        let alice = Address::generate(&c.env);
+        c.mint.mint(&alice, &1_000);
+        let shares = c.vault.deposit(&alice, &500);
+        c.vault.set_guardian(&guardian);
+        assert!(!c.vault.paused());
+
+        c.vault.pause();
+        assert!(c.vault.paused());
+        assert!(c.vault.try_deposit(&alice, &100).is_err());
+        // Bug 1 is still there, but a paused vault stops the exploit too.
+        assert!(c.vault.try_withdraw(&alice, &shares, &Address::generate(&c.env)).is_err());
+
+        c.vault.unpause();
+        assert_eq!(c.vault.withdraw(&alice, &shares, &alice), 500);
+    }
+
+    #[test]
+    fn only_the_guardian_can_pause_and_only_the_admin_can_resume_or_appoint() {
+        let c = setup();
+        let guardian = Address::generate(&c.env);
+        c.vault.set_guardian(&guardian);
+
+        c.env.mock_auths(&[]);
+        assert!(c.vault.try_pause().is_err(), "no signature, no pause");
+        assert!(c.vault.try_unpause().is_err());
+        assert!(c.vault.try_set_guardian(&guardian).is_err());
+
+        use soroban_sdk::{testutils::MockAuth, testutils::MockAuthInvoke, IntoVal};
+        c.env.mock_auths(&[MockAuth {
+            address: &c.admin,
+            invoke: &MockAuthInvoke { contract: &c.vault.address, fn_name: "pause", args: ().into_val(&c.env), sub_invokes: &[] },
+        }]);
+        assert!(c.vault.try_pause().is_err(), "the admin is not the guardian");
+    }
+
+    #[test]
+    fn pausing_needs_a_guardian() {
+        let c = setup();
+        assert!(c.vault.try_pause().is_err());
+        assert_eq!(c.vault.guardian(), None);
+    }
 }

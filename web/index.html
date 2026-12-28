@@ -45,6 +45,10 @@
         <label>Your report key <small>(public key hunters encrypt reports to; make one with <code>breachproof report keygen</code>)</small>
           <input id="reportKey" placeholder="64 hex characters" spellcheck="false" />
         </label>
+        <label class="check">
+          <input type="checkbox" id="pause" checked />
+          <span>Pause my contract when a claim pays <small>(your contract must first name this bounty contract as its guardian)</small></span>
+        </label>
         <details>
           <summary>Advanced</summary>
           <label>Reward token

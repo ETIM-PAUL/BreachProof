@@ -4,11 +4,17 @@
 //!        another user's shares and send the tokens to themselves.
 //! BUG 2: `deposit` rounds minted shares UP instead of down, so a depositor
 //!        is credited with more than they paid once a share is worth > 1 token.
+//!
+//! Emergency stop: the admin can name a guardian (for example the bounty vault)
+//! that may `pause()` deposits and withdrawals. Only the admin can `unpause()`.
 #![no_std]
 use soroban_sdk::{contract, contractimpl, contracttype, token, Address, Env};
 
 #[contracttype]
 enum Key {
+    Admin,
+    Guardian,
+    Paused,
     Token,
     TotalShares,
     Shares(Address),
@@ -16,6 +22,14 @@ enum Key {
 
 #[contract]
 pub struct Vault;
+
+fn admin(env: &Env) -> Address {
+    env.storage().instance().get(&Key::Admin).unwrap()
+}
+
+fn is_paused(env: &Env) -> bool {
+    env.storage().instance().get(&Key::Paused).unwrap_or(false)
+}
 
 fn token_client(env: &Env) -> token::Client<'_> {
     let t: Address = env.storage().instance().get(&Key::Token).unwrap();
@@ -36,13 +50,42 @@ fn set_shares(env: &Env, user: &Address, v: i128) {
 
 #[contractimpl]
 impl Vault {
-    pub fn __constructor(env: Env, token: Address) {
+    pub fn __constructor(env: Env, token: Address, admin: Address) {
         env.storage().instance().set(&Key::Token, &token);
+        env.storage().instance().set(&Key::Admin, &admin);
+    }
+
+    /// Admin only: choose who may pause the vault in an emergency.
+    pub fn set_guardian(env: Env, guardian: Address) {
+        admin(&env).require_auth();
+        env.storage().instance().set(&Key::Guardian, &guardian);
+    }
+
+    /// Guardian only: stop deposits and withdrawals.
+    pub fn pause(env: Env) {
+        let g: Address = env.storage().instance().get(&Key::Guardian).expect("no guardian set");
+        g.require_auth();
+        env.storage().instance().set(&Key::Paused, &true);
+    }
+
+    /// Admin only: resume after a fix.
+    pub fn unpause(env: Env) {
+        admin(&env).require_auth();
+        env.storage().instance().set(&Key::Paused, &false);
+    }
+
+    pub fn paused(env: Env) -> bool {
+        is_paused(&env)
+    }
+
+    pub fn guardian(env: Env) -> Option<Address> {
+        env.storage().instance().get(&Key::Guardian)
     }
 
     /// Deposit `amount` tokens and receive shares. Returns shares minted.
     pub fn deposit(env: Env, user: Address, amount: i128) -> i128 {
         user.require_auth();
+        assert!(!is_paused(&env), "vault is paused");
         assert!(amount > 0, "amount must be positive");
         let token = token_client(&env);
         let assets = token.balance(&env.current_contract_address());
@@ -62,6 +105,7 @@ impl Vault {
     /// Burn `shares` of `user` and send the tokens to `to`. Returns tokens paid.
     pub fn withdraw(env: Env, user: Address, shares: i128, to: Address) -> i128 {
         // BUG 1: missing `user.require_auth();`
+        assert!(!is_paused(&env), "vault is paused");
         let held = shares_of(&env, &user);
         assert!(shares > 0 && shares <= held, "bad share amount");
         let token = token_client(&env);

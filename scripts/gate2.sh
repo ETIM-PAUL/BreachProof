@@ -13,15 +13,22 @@ cd "$(dirname "$0")/.."
 HUNTER=${HUNTER:-bp-hunter}; OWNER=${OWNER:-breachproof-deployer}; NET=testnet
 B=target/release/breachproof
 [ -x "$B" ] || cargo build --release -p breachproof-cli
-BOUNTY=$(awk '/^\[bounty-v2\]/{f=1} f&&/^contract/{print;exit}' deployments/testnet.toml | cut -d'"' -f2)
+BOUNTY=$(awk '/^\[bounty-v3\]/{f=1} f&&/^contract/{print;exit}' deployments/testnet.toml | cut -d'"' -f2)
 XLM=CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC
-VAULT=CDSMSJSUWFT3F45VPPAIF3RPKGGG7UWDB7IGLW5LH4PKKE2GGMKANH7Q
+VAULT=CDWSDCCCCECVE7WPID2BRKPXPP67WLCZNSWRN2SUIRGX6XJB7RBPQLKP
 TOKEN=CC36I4F5O7XRTYHRFCV3AVWHU5XUF74M553Z6KQRVN6LNIFHKL2QBONO
 W=out/gate2/$(date +%Y%m%d-%H%M%S); mkdir -p "$W"
 step() { printf '\n== %s\n' "$*"; }
 hex32() { python3 -c "import base64,sys;s=sys.argv[1];print(base64.b32decode(s+'='*((8-len(s)%8)%8))[1:33].hex())" "$1"; }
 inv() { stellar contract invoke --id "$BOUNTY" --network $NET "$@" 2> >(grep -v dotenv >&2); }
+vlt() { stellar contract invoke --id $VAULT --network $NET "$@" 2> >(grep -v dotenv >&2); }
 echo "bounty contract $BOUNTY"; echo "workdir $W"
+
+step "0. the demo vault must be running (a claim from the previous run paused it)"
+if [ "$(vlt --source "$HUNTER" -- paused)" = true ]; then
+  echo "vault is paused; the admin resumes it"; vlt --source "$OWNER" -- unpause >/dev/null
+fi
+echo "vault paused: $(vlt --source "$HUNTER" -- paused)"
 
 step "1. protocol makes a report key"
 $B report keygen --secret-out "$W/protocol.key" | tee "$W/keygen.txt"
@@ -33,14 +40,14 @@ $B report encrypt --report "$W/report.txt" --key "$KEY" --out "$W/report.enc" | 
 REPORT_HASH=$(sed -n 's/^report hash: //p' "$W/enc.txt"); export REPORT_HASH
 
 step "3. hunter snapshots the live vault and checks the exploit natively"
-$B snapshot --keys fixtures/vault-keys.json --out "$W/snapshot.json"
-$B prove --snapshot "$W/snapshot.json" --calls fixtures/exploit-missing-auth.json --rule fixtures/rule-solvency.json --report "$W/report.enc" --dry-run
+$B snapshot --keys demo/vault-keys.json --out "$W/snapshot.json"
+$B prove --snapshot "$W/snapshot.json" --calls demo/exploit-missing-auth.json --rule demo/rule-solvency.json --report "$W/report.enc" --dry-run
 [ -z "${STOP_BEFORE_PROVE:-}" ] || { echo; echo "stopped before proving (STOP_BEFORE_PROVE)"; exit 0; }
 
 step "4. hunter proves the exploit (Groth16)"
 if [ -n "${RECEIPT:-}" ]; then cp "$RECEIPT" "$W/receipt.json"
-elif [ -n "${REMOTE:-}" ]; then scripts/remote-prove.sh "$REMOTE" "$W/snapshot.json" fixtures/exploit-missing-auth.json fixtures/rule-solvency.json "$W/receipt.json"
-else docker/prove-exploit.sh "$W/snapshot.json" fixtures/exploit-missing-auth.json fixtures/rule-solvency.json "$W/receipt.json"; fi
+elif [ -n "${REMOTE:-}" ]; then scripts/remote-prove.sh "$REMOTE" "$W/snapshot.json" demo/exploit-missing-auth.json demo/rule-solvency.json "$W/receipt.json"
+else docker/prove-exploit.sh "$W/snapshot.json" demo/exploit-missing-auth.json demo/rule-solvency.json "$W/receipt.json"; fi
 IMAGE=$(python3 -c "import json;print(json.load(open('$W/receipt.json'))['image_id'])")
 echo "proof made by program $IMAGE"
 
@@ -49,7 +56,7 @@ stellar contract fetch --id $VAULT --network $NET --out-file "$W/vault.wasm" 2>/
 WASM=$(shasum -a 256 "$W/vault.wasm" | cut -d' ' -f1)
 ID=$(inv --source "$OWNER" -- create_bounty --owner "$OWNER" --reward_token $XLM --reward 200000000 \
   --target_contract "$(hex32 $VAULT)" --target_wasm_hash "$WASM" --rule_id 1 --rule_token "$(hex32 $TOKEN)" \
-  --image_id "$IMAGE" --report_key "$KEY" | tail -1 | tr -d '"')
+  --image_id "$IMAGE" --report_key "$KEY" --pause_on_claim true | tail -1 | tr -d '"')
 echo "bounty id $ID"
 
 step "6. hunter claims"
@@ -63,6 +70,9 @@ inv --source "$HUNTER" -- get_claim --id "$ID" | tee "$W/claim.json"
 ONCHAIN=$(python3 -c "import json;print(json.load(open('$W/claim.json'))['report_hash'])")
 [ "$ONCHAIN" = "$REPORT_HASH" ] || { echo "FAIL: on-chain report hash $ONCHAIN differs from $REPORT_HASH"; exit 1; }
 echo "report hash on-chain matches the encrypted report"
+grep -q '"paused":true' "$W/claim.json" || { echo "FAIL: the claim record says the target was not paused"; exit 1; }
+[ "$(vlt --source "$HUNTER" -- paused)" = true ] || { echo "FAIL: the vault is not paused"; exit 1; }
+echo "target paused in the same transaction as the payout"
 
 step "8. protocol reads the report using the hash from the chain"
 $B report decrypt --secret "$W/protocol.key" --report "$W/report.enc" --contract "$BOUNTY" --id "$ID" --source "$HUNTER" --out "$W/report.out"

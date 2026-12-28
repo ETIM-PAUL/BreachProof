@@ -70,7 +70,7 @@ mod create {
 
     fn create(c: &Ctx, reward: i128, rule_id: u32) -> u32 {
         let b = |x: u8| BytesN::from_array(&c.env, &[x; 32]);
-        c.bounty.create_bounty(&c.owner, &c.token.address, &reward, &b(1), &b(2), &rule_id, &b(3), &b(4), &b(5))
+        c.bounty.create_bounty(&c.owner, &c.token.address, &reward, &b(1), &b(2), &rule_id, &b(3), &b(4), &b(5), &false)
     }
 
     #[test]
@@ -119,7 +119,7 @@ mod create {
     fn an_owner_who_cannot_fund_the_reward_cannot_create_it() {
         let c = setup();
         let b = |x: u8| BytesN::from_array(&c.env, &[x; 32]);
-        let r = c.bounty.try_create_bounty(&c.owner, &c.token.address, &1_001, &b(1), &b(2), &1, &b(3), &b(4), &b(5));
+        let r = c.bounty.try_create_bounty(&c.owner, &c.token.address, &1_001, &b(1), &b(2), &1, &b(3), &b(4), &b(5), &false);
         assert!(r.is_err());
         assert_eq!(c.bounty.bounty_count(), 0);
         assert_eq!(c.token.balance(&c.owner), 1_000);
@@ -130,7 +130,7 @@ mod create {
         let c = setup();
         c.env.mock_auths(&[]);
         let b = |x: u8| BytesN::from_array(&c.env, &[x; 32]);
-        assert!(c.bounty.try_create_bounty(&c.owner, &c.token.address, &100, &b(1), &b(2), &1, &b(3), &b(4), &b(5)).is_err());
+        assert!(c.bounty.try_create_bounty(&c.owner, &c.token.address, &100, &b(1), &b(2), &1, &b(3), &b(4), &b(5), &false).is_err());
     }
 
     #[test]
@@ -184,7 +184,7 @@ mod claim {
         let id = env.register(Bounty, (verifier, 100u32));
         let bounty = BountyClient::new(&env, &id);
         let b = |x: [u8; 32]| BytesN::from_array(&env, &x);
-        bounty.create_bounty(&owner, &sac.address(), &600, &b(TARGET), &b(CODE), &1, &b(RULE_TOKEN), &b(IMAGE), &b([5; 32]));
+        bounty.create_bounty(&owner, &sac.address(), &600, &b(TARGET), &b(CODE), &1, &b(RULE_TOKEN), &b(IMAGE), &b([5; 32]), &false);
         let token = TokenClient::new(&env, &sac.address());
         add_trustline(&env, &token);
         Ctx { bounty, token, env }
@@ -421,5 +421,77 @@ mod claim {
         assert!((4_999..=5_001).contains(&half), "half of a huge balance is about 50%, got {half}");
         assert_eq!(payout_percent(10_000), 100);
         assert_eq!(payout_percent(0), 5);
+    }
+
+    /// A bounty whose target is a real vault. `grant`: the vault names the bounty
+    /// contract as its guardian. `pause`: the bounty asks for the target to be paused.
+    fn pausable(grant: bool, pause: bool) -> (Ctx<'static>, vault::VaultClient<'static>) {
+        let env = Env::default();
+        env.mock_all_auths();
+        env.ledger().set_sequence_number(LEDGER);
+        let sac = env.register_stellar_asset_contract_v2(Address::generate(&env));
+        let token = TokenClient::new(&env, &sac.address());
+        let owner = Address::generate(&env);
+        StellarAssetClient::new(&env, &sac.address()).mint(&owner, &1_000);
+        let verifier = env.register(MockVerifier, ());
+        let id = env.register(Bounty, (verifier, 100u32));
+        let bounty = BountyClient::new(&env, &id);
+        let vault_id = env.register(vault::Vault, (sac.address(), Address::generate(&env)));
+        let vault = vault::VaultClient::new(&env, &vault_id);
+        if grant {
+            vault.set_guardian(&bounty.address);
+        }
+        let b = |x: [u8; 32]| BytesN::from_array(&env, &x);
+        let target = {
+            let mut raw = [0u8; 32];
+            // The contract address's 32-byte id, which is what a rule's target field holds.
+            let bytes = soroban_sdk::xdr::ToXdr::to_xdr(&vault_id, &env);
+            bytes.slice(bytes.len() - 32..).copy_into_slice(&mut raw);
+            raw
+        };
+        bounty.create_bounty(&owner, &sac.address(), &600, &b(target), &b(CODE), &1, &b(RULE_TOKEN), &b(IMAGE), &b([5; 32]), &pause);
+        let c = Ctx { bounty, token, env };
+        add_trustline(&c.env, &c.token);
+        (c, vault)
+    }
+
+    fn claim_on(c: &Ctx, vault: &vault::VaultClient) -> bool {
+        let mut r = good(&c.env);
+        r.target_contract = {
+            let mut raw = [0u8; 32];
+            let bytes = soroban_sdk::xdr::ToXdr::to_xdr(&vault.address, &c.env);
+            bytes.slice(bytes.len() - 32..).copy_into_slice(&mut raw);
+            raw
+        };
+        let j = journal(&c.env, &r);
+        c.bounty.claim(&0, &seal(&c.env, &j), &j);
+        c.bounty.get_claim(&0).paused
+    }
+
+    #[test]
+    fn a_paying_claim_pauses_the_target_in_the_same_transaction() {
+        let (c, vault) = pausable(true, true);
+        assert!(!vault.paused());
+        assert!(claim_on(&c, &vault), "the record says the target was paused");
+        assert!(vault.paused());
+        assert_eq!(c.token.balance(&hunter(&c.env)), 600, "and the hunter was paid");
+        // The exploit no longer works on the paused target.
+        assert!(vault.try_deposit(&Address::generate(&c.env), &1).is_err());
+    }
+
+    #[test]
+    fn a_bounty_that_did_not_ask_for_a_pause_leaves_the_target_running() {
+        let (c, vault) = pausable(true, false);
+        assert!(!claim_on(&c, &vault));
+        assert!(!vault.paused());
+    }
+
+    #[test]
+    fn a_target_that_never_made_the_bounty_its_guardian_cannot_be_paused_but_the_hunter_is_still_paid() {
+        let (c, vault) = pausable(false, true);
+        assert!(!claim_on(&c, &vault), "the record says the pause did not happen");
+        assert!(!vault.paused());
+        assert_eq!(c.token.balance(&hunter(&c.env)), 600);
+        assert_eq!(c.bounty.get_bounty(&0).status, Status::Paid);
     }
 }

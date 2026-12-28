@@ -79,6 +79,9 @@ pub struct BountyData {
     pub image_id: BytesN<32>,
     /// Protocol's public key; hunters encrypt their report to it.
     pub report_key: BytesN<32>,
+    /// Pause the target (call its `pause()`) when a claim pays. The target must
+    /// have named this contract as its guardian.
+    pub pause_on_claim: bool,
     pub status: Status,
 }
 
@@ -135,6 +138,8 @@ pub struct ClaimRecord {
     pub snapshot_hash: BytesN<32>,
     /// Ledger the claim was paid in.
     pub claimed_at: u32,
+    /// Whether the target was paused by this claim.
+    pub paused: bool,
 }
 
 #[contracttype]
@@ -178,6 +183,7 @@ impl Bounty {
         rule_token: BytesN<32>,
         image_id: BytesN<32>,
         report_key: BytesN<32>,
+        pause_on_claim: bool,
     ) -> u32 {
         owner.require_auth();
         assert!(reward > 0, "reward must be positive");
@@ -200,6 +206,7 @@ impl Bounty {
                 rule_token,
                 image_id,
                 report_key,
+                pause_on_claim,
                 status: Status::Open,
             },
         );
@@ -247,6 +254,16 @@ impl Bounty {
         if refund > 0 {
             tok.transfer(&env.current_contract_address(), &b.owner, &refund);
         }
+        // Stop the target in the same transaction. A target that has not made this
+        // contract its guardian cannot be paused; the hunter is still paid, and the
+        // record says so.
+        let paused = b.pause_on_claim && {
+            let target = Address::from_payload(&env, AddressPayload::ContractIdHash(b.target_contract.clone()));
+            matches!(
+                env.try_invoke_contract::<(), soroban_sdk::Error>(&target, &Symbol::new(&env, "pause"), soroban_sdk::vec![&env]),
+                Ok(Ok(()))
+            )
+        };
         let record = ClaimRecord {
             hunter: r.hunter.clone(),
             paid,
@@ -255,6 +272,7 @@ impl Bounty {
             calls_hash: r.calls_hash,
             snapshot_hash: r.snapshot_hash,
             claimed_at: now,
+            paused,
         };
         let ckey = Key::Claim(id);
         env.storage().persistent().set(&ckey, &record);

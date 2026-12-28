@@ -82,6 +82,9 @@
                 },
                 {
                   "bytes": "0505050505050505050505050505050505050505050505050505050505050505"
+                },
+                {
+                  "bool": false
                 }
               ]
             }
@@ -240,6 +243,14 @@
                     },
                     "val": {
                       "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M"
+                    }
+                  },
+                  {
+                    "key": {
+                      "symbol": "pause_on_claim"
+                    },
+                    "val": {
+                      "bool": false
                     }
                   },
                   {

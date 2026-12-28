@@ -67,6 +67,7 @@ export interface NewBounty {
   ruleToken: string;
   imageId: string;
   reportKey: string;
+  pauseOnClaim: boolean;
 }
 
 const bytes32 = (b: Uint8Array) => xdr.ScVal.scvBytes(b as never);
@@ -83,6 +84,7 @@ export function createBountyOp(owner: string, b: NewBounty, contract = BOUNTY_CO
     bytes32(contractIdToBytes(b.ruleToken, "rule token")),
     bytes32(hexToBytes(b.imageId, "image id")),
     bytes32(hexToBytes(b.reportKey, "report key")),
+    nativeToScVal(b.pauseOnClaim, { type: "bool" }),
   );
 }
 
@@ -125,6 +127,7 @@ export interface BountyView {
   ruleToken: string;
   imageId: string;
   reportKey: string;
+  pauseOnClaim: boolean;
   status: string;
 }
 
@@ -156,6 +159,7 @@ export async function listBounties(): Promise<BountyView[]> {
       ruleToken: cid(b.rule_token),
       imageId: hex(b.image_id),
       reportKey: hex(b.report_key),
+      pauseOnClaim: Boolean(b.pause_on_claim),
       status: Array.isArray(b.status) ? String(b.status[0]) : String(b.status),
     });
   }

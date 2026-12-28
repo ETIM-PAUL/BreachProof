@@ -13,6 +13,7 @@ soroban-sdk = { workspace = true, features = ["hazmat-address"] }
 public-result = { path = "../../crates/public-result" }
 
 [dev-dependencies]
+vault = { path = "../vault" }
 soroban-sdk = { workspace = true, features = ["testutils", "hazmat-address"] }
 serde_json = "1"
 hex = "0.4"

@@ -149,6 +149,7 @@ function card(b: BountyView): HTMLElement {
     ["Code", short(b.targetWasmHash)],
     ["Rule", b.ruleId === 1 ? "Solvency" : String(b.ruleId)],
     ["Posted by", short(b.owner)],
+    ["On claim", b.pauseOnClaim ? "Pauses the target" : "Target keeps running"],
   ]) {
     const a = document.createElement("span");
     a.textContent = k;
@@ -190,6 +191,7 @@ async function submit(ev: Event) {
         ruleToken: input("ruleToken").value,
         imageId: input("image").value,
         reportKey: input("reportKey").value,
+        pauseOnClaim: input("pause").checked,
       },
       (s) => setStatus(s),
     );
