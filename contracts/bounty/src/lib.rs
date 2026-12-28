@@ -189,7 +189,7 @@ impl Bounty {
     ) -> u32 {
         owner.require_auth();
         assert!(reward > 0, "reward must be positive");
-        assert!(rule_id == 1, "unknown rule");
+        assert!((1..=5).contains(&rule_id), "unknown rule");
 
         token::Client::new(&env, &reward_token).transfer(&owner, &env.current_contract_address(), &reward);
 

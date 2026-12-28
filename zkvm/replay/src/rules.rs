@@ -18,6 +18,14 @@ pub struct RuleSpec {
 pub enum RuleId {
     /// Share-vault solvency, see [`solvency`].
     Solvency = 1,
+    /// Token supply conservation, see [`supply_conservation`].
+    SupplyConservation = 2,
+    /// The target's admin never changes, see [`fixed_admin`].
+    FixedAdmin = 3,
+    /// No holder's tokens move without that holder signing, see [`no_transfer_without_auth`].
+    NoTransferWithoutAuth = 4,
+    /// Funds are never left with no one able to claim them, see [`no_locked_funds`].
+    NoLockedFunds = 5,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +40,14 @@ pub enum BrokenReason {
     PriceFell,
     /// A holder who did not sign lost shares.
     ForeignShares,
+    /// Balances changed by a different amount than the recorded supply.
+    SupplyMismatch,
+    /// The target's `Admin` entry changed.
+    AdminChanged,
+    /// A holder's tokens fell without that holder signing.
+    UnauthorizedTransfer,
+    /// The target holds tokens that no share holder can claim.
+    FundsLocked,
 }
 
 /// Ledger state on one side of the replay, decoded by key.
@@ -64,6 +80,10 @@ pub struct Context<'a> {
 pub fn check(spec: &RuleSpec, ctx: &Context) -> Result<Verdict, String> {
     match spec.id {
         RuleId::Solvency => solvency(spec, ctx),
+        RuleId::SupplyConservation => supply_conservation(spec, ctx),
+        RuleId::FixedAdmin => fixed_admin(spec, ctx),
+        RuleId::NoTransferWithoutAuth => no_transfer_without_auth(spec, ctx),
+        RuleId::NoLockedFunds => no_locked_funds(spec, ctx),
     }
 }
 
@@ -152,6 +172,79 @@ pub fn solvency(spec: &RuleSpec, ctx: &Context) -> Result<Verdict, String> {
     Ok(Verdict::Holds)
 }
 
+/// A named value in a contract's instance storage (`Key::Name` in Soroban SDK enums).
+fn instance_value(side: &Side, contract: &[u8; 32], name: &str) -> Result<Option<ScVal>, String> {
+    let want = ScVal::Vec(Some(ScVec(vec![sym(name)].try_into().map_err(|_| "vec")?)));
+    for cd in side.contract_data(contract) {
+        if let (ScVal::LedgerKeyContractInstance, ScVal::ContractInstance(i)) = (&cd.key, &cd.val) {
+            let Some(map) = &i.storage else { return Ok(None) };
+            return Ok(map.iter().find(|e| e.key == want).map(|e| e.val.clone()));
+        }
+    }
+    Err("contract instance not in snapshot".into())
+}
+
+/// Every `Balance(holder)` entry of a token contract. Reads both the stellar asset
+/// contract layout (a map with `amount`) and a plain `i128` balance.
+fn balances(side: &Side, token: &[u8; 32]) -> BTreeMap<ScAddress, i128> {
+    let mut out = BTreeMap::new();
+    for cd in side.contract_data(token) {
+        let ScVal::Vec(Some(v)) = &cd.key else { continue };
+        let [name, ScVal::Address(holder)] = v.as_slice() else { continue };
+        if *name != sym("Balance") {
+            continue;
+        }
+        let amount = match &cd.val {
+            ScVal::Map(Some(m)) => m.iter().find(|e| e.key == sym("amount")).and_then(|e| as_i128(&e.val)),
+            other => as_i128(other),
+        };
+        out.insert(holder.clone(), amount.unwrap_or(0));
+    }
+    out
+}
+
+/// Supply conservation. The target is a token contract that records `TotalSupply`.
+/// Broken when the sum of all balances changed by a different amount than the
+/// recorded supply, which means tokens were created or destroyed off the books.
+pub fn supply_conservation(spec: &RuleSpec, ctx: &Context) -> Result<Verdict, String> {
+    let supply = |side: &Side| -> Result<i128, String> {
+        Ok(instance_value(side, &spec.target, "TotalSupply")?.as_ref().and_then(as_i128).unwrap_or(0))
+    };
+    let sum = |side: &Side| balances(side, &spec.target).values().try_fold(0i128, |a, b| a.checked_add(*b));
+    let balance_change = sum(ctx.after).zip(sum(ctx.before)).map(|(a, b)| a.checked_sub(b)).flatten().ok_or("overflow")?;
+    let supply_change = supply(ctx.after)?.checked_sub(supply(ctx.before)?).ok_or("overflow")?;
+    Ok(if balance_change != supply_change { Verdict::Broken(BrokenReason::SupplyMismatch) } else { Verdict::Holds })
+}
+
+/// Fixed admin. Broken when the target's `Admin` entry is different afterwards.
+pub fn fixed_admin(spec: &RuleSpec, ctx: &Context) -> Result<Verdict, String> {
+    let (b, a) = (instance_value(ctx.before, &spec.target, "Admin")?, instance_value(ctx.after, &spec.target, "Admin")?);
+    Ok(if b != a { Verdict::Broken(BrokenReason::AdminChanged) } else { Verdict::Holds })
+}
+
+/// No transfer without auth. Broken when any holder of `spec.token`, other than the
+/// target itself, ends with fewer tokens and did not sign the transaction.
+pub fn no_transfer_without_auth(spec: &RuleSpec, ctx: &Context) -> Result<Verdict, String> {
+    let (before, after) = (balances(ctx.before, &spec.token), balances(ctx.after, &spec.token));
+    let target = ScAddress::Contract(ContractId(Hash(spec.target)));
+    for (holder, b) in &before {
+        let a = after.get(holder).copied().unwrap_or(0);
+        if a < *b && *holder != target && !ctx.signers.contains(holder) {
+            return Ok(Verdict::Broken(BrokenReason::UnauthorizedTransfer));
+        }
+    }
+    Ok(Verdict::Holds)
+}
+
+/// No locked funds. Broken when the calls leave the target holding tokens while no
+/// shares exist, so nobody can ever redeem them. Not broken if it already was so before.
+pub fn no_locked_funds(spec: &RuleSpec, ctx: &Context) -> Result<Verdict, String> {
+    let orphaned = |side: &Side| -> Result<bool, String> {
+        Ok(total_shares(side, &spec.target)? == 0 && vault_assets(side, spec)? > 0)
+    };
+    Ok(if !orphaned(ctx.before)? && orphaned(ctx.after)? { Verdict::Broken(BrokenReason::FundsLocked) } else { Verdict::Holds })
+}
+
 /// How much the exploit drained, and what it was measured against.
 /// Returns `(damage, reference)`: tokens that left the target, and the target's
 /// holdings before the calls. Damage is zero if the vault ended with as much as it started with.
@@ -160,4 +253,119 @@ pub fn damage(spec: &RuleSpec, ctx: &Context) -> Result<(u128, u128), String> {
     let reference = u128::try_from(before.max(0)).map_err(|_| "negative balance")?;
     let drained = u128::try_from((before - after).max(0)).map_err(|_| "negative drain")?;
     Ok((drained, reference))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TARGET: [u8; 32] = [1; 32];
+    const TOKEN: [u8; 32] = [2; 32];
+
+    fn i128v(n: i128) -> ScVal {
+        ScVal::I128(Int128Parts { hi: (n >> 64) as i64, lo: n as u64 })
+    }
+    fn vecv(items: Vec<ScVal>) -> ScVal {
+        ScVal::Vec(Some(ScVec(items.try_into().unwrap())))
+    }
+    fn user(n: u8) -> ScAddress {
+        ScAddress::Account(AccountId(PublicKey::PublicKeyTypeEd25519(Uint256([n; 32]))))
+    }
+    fn entry(contract: [u8; 32], key: ScVal, val: ScVal) -> LedgerEntryData {
+        LedgerEntryData::ContractData(ContractDataEntry {
+            ext: ExtensionPoint::V0,
+            contract: ScAddress::Contract(ContractId(Hash(contract))),
+            key,
+            durability: ContractDataDurability::Persistent,
+            val,
+        })
+    }
+    fn instance(contract: [u8; 32], fields: Vec<(&str, ScVal)>) -> LedgerEntryData {
+        let map: Vec<ScMapEntry> = fields
+            .into_iter()
+            .map(|(k, v)| ScMapEntry { key: vecv(vec![sym(k)]), val: v })
+            .collect();
+        entry(
+            contract,
+            ScVal::LedgerKeyContractInstance,
+            ScVal::ContractInstance(ScContractInstance {
+                executable: ContractExecutable::Wasm(Hash([9; 32])),
+                storage: Some(ScMap(map.try_into().unwrap())),
+            }),
+        )
+    }
+    fn balance(token: [u8; 32], holder: ScAddress, n: i128) -> LedgerEntryData {
+        entry(token, vecv(vec![sym("Balance"), ScVal::Address(holder)]), i128v(n))
+    }
+    /// A balance in the stellar asset contract layout, which is what vaults hold.
+    fn sac_balance(token: [u8; 32], holder: ScAddress, n: i128) -> LedgerEntryData {
+        let m = ScMap(vec![ScMapEntry { key: sym("amount"), val: i128v(n) }].try_into().unwrap());
+        entry(token, vecv(vec![sym("Balance"), ScVal::Address(holder)]), ScVal::Map(Some(m)))
+    }
+    fn side(entries: Vec<LedgerEntryData>) -> Side {
+        Side::new(entries.into_iter().enumerate().map(|(i, e)| (vec![i as u8], e)).collect())
+    }
+    fn spec(id: RuleId) -> RuleSpec {
+        RuleSpec { id, target: TARGET, token: TOKEN }
+    }
+    fn run(id: RuleId, before: Side, after: Side, signers: &[ScAddress]) -> Verdict {
+        let signers: BTreeSet<ScAddress> = signers.iter().cloned().collect();
+        check(&spec(id), &Context { before: &before, after: &after, signers: &signers }).unwrap()
+    }
+
+    #[test]
+    fn supply_conservation_breaks_on_unrecorded_mint() {
+        let t = |supply, a, b| side(vec![instance(TARGET, vec![("TotalSupply", i128v(supply))]), balance(TARGET, user(1), a), balance(TARGET, user(2), b)]);
+        // 500 tokens appear on user 2 while the supply stays 1000.
+        let v = run(RuleId::SupplyConservation, t(1000, 600, 400), t(1000, 600, 900), &[]);
+        assert_eq!(v, Verdict::Broken(BrokenReason::SupplyMismatch));
+    }
+
+    #[test]
+    fn supply_conservation_holds_for_a_recorded_mint_and_a_plain_transfer() {
+        let t = |supply, a, b| side(vec![instance(TARGET, vec![("TotalSupply", i128v(supply))]), balance(TARGET, user(1), a), balance(TARGET, user(2), b)]);
+        assert_eq!(run(RuleId::SupplyConservation, t(1000, 600, 400), t(1500, 600, 900), &[]), Verdict::Holds);
+        assert_eq!(run(RuleId::SupplyConservation, t(1000, 600, 400), t(1000, 100, 900), &[]), Verdict::Holds);
+    }
+
+    #[test]
+    fn fixed_admin_breaks_when_the_admin_changes() {
+        let t = |admin: ScAddress| side(vec![instance(TARGET, vec![("Admin", ScVal::Address(admin))])]);
+        assert_eq!(run(RuleId::FixedAdmin, t(user(1)), t(user(7)), &[]), Verdict::Broken(BrokenReason::AdminChanged));
+    }
+
+    #[test]
+    fn fixed_admin_holds_when_it_stays_and_when_other_fields_change() {
+        let t = |paused: bool| side(vec![instance(TARGET, vec![("Admin", ScVal::Address(user(1))), ("Paused", ScVal::Bool(paused))])]);
+        assert_eq!(run(RuleId::FixedAdmin, t(false), t(true), &[]), Verdict::Holds);
+    }
+
+    #[test]
+    fn no_transfer_without_auth_breaks_when_an_unsigned_holder_loses_tokens() {
+        let t = |a, b| side(vec![balance(TOKEN, user(1), a), balance(TOKEN, user(2), b)]);
+        let v = run(RuleId::NoTransferWithoutAuth, t(500, 0), t(0, 500), &[user(2)]);
+        assert_eq!(v, Verdict::Broken(BrokenReason::UnauthorizedTransfer));
+    }
+
+    #[test]
+    fn no_transfer_without_auth_holds_when_the_sender_signed_or_the_target_pays() {
+        let t = |a, b| side(vec![balance(TOKEN, user(1), a), balance(TOKEN, user(2), b)]);
+        assert_eq!(run(RuleId::NoTransferWithoutAuth, t(500, 0), t(0, 500), &[user(1)]), Verdict::Holds);
+        let from_target = |a, b| side(vec![balance(TOKEN, ScAddress::Contract(ContractId(Hash(TARGET))), a), balance(TOKEN, user(2), b)]);
+        assert_eq!(run(RuleId::NoTransferWithoutAuth, from_target(500, 0), from_target(0, 500), &[]), Verdict::Holds);
+    }
+
+    #[test]
+    fn no_locked_funds_breaks_when_assets_are_left_with_no_shares() {
+        let t = |shares: i128, assets: i128| side(vec![instance(TARGET, vec![("TotalShares", i128v(shares))]), sac_balance(TOKEN, ScAddress::Contract(ContractId(Hash(TARGET))), assets)]);
+        let v = run(RuleId::NoLockedFunds, t(100, 1000), t(0, 1000), &[]);
+        assert_eq!(v, Verdict::Broken(BrokenReason::FundsLocked));
+    }
+
+    #[test]
+    fn no_locked_funds_holds_for_a_full_exit_and_normal_use() {
+        let t = |shares: i128, assets: i128| side(vec![instance(TARGET, vec![("TotalShares", i128v(shares))]), sac_balance(TOKEN, ScAddress::Contract(ContractId(Hash(TARGET))), assets)]);
+        assert_eq!(run(RuleId::NoLockedFunds, t(100, 1000), t(0, 0), &[]), Verdict::Holds);
+        assert_eq!(run(RuleId::NoLockedFunds, t(100, 1000), t(150, 1500), &[]), Verdict::Holds);
+    }
 }

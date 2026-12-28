@@ -32,6 +32,10 @@ pub const VERDICT_BROKEN: u8 = 1;
 pub const REASON_NONE: u8 = 0;
 pub const REASON_PRICE_FELL: u8 = 1;
 pub const REASON_FOREIGN_SHARES: u8 = 2;
+pub const REASON_SUPPLY_MISMATCH: u8 = 3;
+pub const REASON_ADMIN_CHANGED: u8 = 4;
+pub const REASON_UNAUTHORIZED_TRANSFER: u8 = 5;
+pub const REASON_FUNDS_LOCKED: u8 = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PublicResult {
@@ -123,7 +127,7 @@ impl PublicResult {
             _ => return Err(DecodeError::BadVerdict),
         };
         let reason = r.take::<1>()[0];
-        if reason > REASON_FOREIGN_SHARES || (!broken && reason != REASON_NONE) || (broken && reason == REASON_NONE) {
+        if reason > REASON_FUNDS_LOCKED || (!broken && reason != REASON_NONE) || (broken && reason == REASON_NONE) {
             return Err(DecodeError::BadReason);
         }
         Ok(Self {

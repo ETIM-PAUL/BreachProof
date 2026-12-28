@@ -156,6 +156,10 @@ impl ReplayOutput {
             Verdict::Holds => (false, REASON_NONE),
             Verdict::Broken(BrokenReason::PriceFell) => (true, REASON_PRICE_FELL),
             Verdict::Broken(BrokenReason::ForeignShares) => (true, REASON_FOREIGN_SHARES),
+            Verdict::Broken(BrokenReason::SupplyMismatch) => (true, REASON_SUPPLY_MISMATCH),
+            Verdict::Broken(BrokenReason::AdminChanged) => (true, REASON_ADMIN_CHANGED),
+            Verdict::Broken(BrokenReason::UnauthorizedTransfer) => (true, REASON_UNAUTHORIZED_TRANSFER),
+            Verdict::Broken(BrokenReason::FundsLocked) => (true, REASON_FUNDS_LOCKED),
         };
         PublicResult {
             network_id: self.network_id,

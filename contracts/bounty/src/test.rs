@@ -116,6 +116,15 @@ mod create {
     }
 
     #[test]
+    fn every_library_rule_can_be_registered() {
+        let c = setup();
+        for rule in 1..=5 {
+            assert_eq!(c.bounty.get_bounty(&create(&c, 100, rule)).rule_id, rule);
+        }
+        assert!(c.bounty.try_create_bounty(&c.owner, &c.token.address, &100, &BytesN::from_array(&c.env, &[1; 32]), &BytesN::from_array(&c.env, &[2; 32]), &6, &BytesN::from_array(&c.env, &[3; 32]), &BytesN::from_array(&c.env, &[4; 32]), &BytesN::from_array(&c.env, &[5; 32]), &false).is_err());
+    }
+
+    #[test]
     fn an_owner_who_cannot_fund_the_reward_cannot_create_it() {
         let c = setup();
         let b = |x: u8| BytesN::from_array(&c.env, &[x; 32]);

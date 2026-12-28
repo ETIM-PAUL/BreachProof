@@ -4,6 +4,13 @@ import {
 } from "./chain.ts";
 import { DEMO, EXPLORER_TX, EXPLOIT_IMAGE_ID, NATIVE_XLM_CONTRACT, NETWORK_PASSPHRASE } from "./config.ts";
 
+const RULE_NAMES: Record<number, string> = {
+  1: "Solvency",
+  2: "Supply conservation",
+  3: "Fixed admin",
+  4: "No transfer without auth",
+  5: "No locked funds",
+};
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const input = (id: string) => $<HTMLInputElement>(id);
 
@@ -147,7 +154,7 @@ function card(b: BountyView): HTMLElement {
     ["Bounty", `#${b.id}`],
     ["Protects", short(b.targetContract)],
     ["Code", short(b.targetWasmHash)],
-    ["Rule", b.ruleId === 1 ? "Solvency" : String(b.ruleId)],
+    ["Rule", RULE_NAMES[b.ruleId] ?? String(b.ruleId)],
     ["Posted by", short(b.owner)],
     ["On claim", b.pauseOnClaim ? "Pauses the target" : "Target keeps running"],
   ]) {
