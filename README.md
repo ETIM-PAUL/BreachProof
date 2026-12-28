@@ -6,6 +6,12 @@ A protocol escrows a reward in a Soroban contract and picks a rule its contract 
 
 Built for Stellar Hacks: Full Orbit. Testnet only.
 
+## Who it is for
+
+- **Protocols on Stellar** that want a bounty they cannot be accused of dodging: the reward is escrowed on-chain, the payout follows evidence, and a valid claim can stop the bleeding in the same transaction.
+- **Security researchers** who today have to reveal a bug before knowing they will be paid, and who have no portable record of their work. Here the proof comes first, and every paid finding and verified fix is a public on-chain record tied to their address.
+- **Auditors and judges of severity**: the damage is measured by the proof itself, not argued afterwards.
+
 ## Why it is different
 
 Proof-of-exploit exists on Ethereum (zkpoex) and Midnight. Breachproof is the Stellar version, and adds:
@@ -57,6 +63,24 @@ patch the contract
 
 The demo target is a share vault with two planted bugs: `withdraw` never calls `require_auth`, and `deposit` rounds shares up.
 
+## Status: what is real, what is tested only
+
+We would rather you know exactly what runs.
+
+| | State |
+|---|---|
+| Claim path: real Groth16 proof verified on Soroban, tiered payout, pause, report hash, report decrypted from the chain hash | **Verified live on testnet** (Gate 2, tx above, earlier contract) |
+| Final contracts deployed with the official prover image ID | **Live on testnet**; the first full run on them (proof and claim) was still proving when this was written |
+| Proven fix, disclosure clock, hunter record, cancel | **Contract tests and native replay on the patched vault**; the live run had not happened yet when this was written |
+| Rules 2 to 5 (supply, admin, auth, locked funds) | **Unit tests on hand-built ledger state**; no real exploit replayed against them |
+| Duplicate-claim blocking | **Contract tests**; not exercised on testnet |
+| AI assistant (`breachproof assist`) | **Tested with stand-in model replies**; never run against the real API. The model only proposes; everything is checked locally. |
+| Web app | Builds; the bounty list, timelines and claim tracker were exercised in a headless browser against testnet. The Freighter signing popup was **not** exercised in a real browser; posting was tested with a keypair signer. |
+| Contract tests | Use a **mock verifier** to test the claim logic; the real Groth16 verifier is exercised only on testnet. |
+| Snapshot authenticity | **Not enforced on-chain** (limit 1 below) |
+
+All work was done during the hackathon (first commit 18 Dec 2026).
+
 ## Live on testnet
 
 Final deployment (28 Dec 2026):
@@ -85,24 +109,36 @@ Laptop (Apple Silicon, Docker 8 CPUs / 12 GB, emulated x86 prover container, RIS
 
 Not measured: proving on native x86 or GPU hardware, which should be much faster. Proving needs about 12 GB of memory for these settings.
 
-## Run it
+## How to run
 
-Needs Rust 1.99, the RISC Zero toolchain (`rzup`), Docker (for Groth16 proving), the Stellar CLI, and testnet identities `breachproof-deployer`, `bp-hunter`, `bp-victim`.
+**Fastest check, five minutes, no keys, no Docker, no network:**
 
 ```sh
-# tests (no proving)
-cargo test -p bounty -p vault -p public-result -p report -p snapshot -p breachproof-cli
-cargo test -p replay --features callfile
-cd web && npm ci && npx tsc --noEmit && npx tsx scripts/test-timeline.ts
-
-# the whole loop on testnet: keys, report, snapshot, proof, bounty, claim, decrypt
-cargo build --release -p breachproof-cli
-scripts/gate2.sh                       # proving takes hours on a laptop; STOP_BEFORE_PROVE=1 for the cheap steps
-scripts/gate2-fix.sh out/gate2/<run> <bounty id>    # patch, prove the fix, verify it on-chain
-
-# the web app
-cd web && npm run dev
+git clone https://github.com/ETIM-PAUL/BreachProof && cd BreachProof
+scripts/demo.sh
 ```
+
+It replays the two planted exploits against a recorded snapshot of the demo vault inside the Soroban host, prints the verdict and the damage the bounty would pay on (`Broken(ForeignShares)`, 61.53% drained), shows that normal use does not break the rule, then runs the contract (including the negative claim suite), journal-format and replay tests. Needs Rust 1.99 (pinned by `rust-toolchain.toml`) and the RISC Zero toolchain (`curl -L https://risczero.com/install | bash && rzup install`).
+
+**The web app** (reads the live testnet contract; no environment variables, no secrets):
+
+```sh
+cd web && npm ci && npm run dev      # http://localhost:5173
+```
+
+It lists the bounties with their timelines, tracks a claim by transaction hash, and looks up hunter records. Posting a bounty needs the Freighter wallet on testnet.
+
+**Tests:** `cargo test -p bounty -p vault -p public-result -p report -p snapshot -p breachproof-cli` and `cargo test -p replay --features callfile`; web: `cd web && npx tsc --noEmit && npx tsx scripts/test-timeline.ts`. CI runs all of these.
+
+**The full loop** (testnet keys, Docker with 12 GB of memory, and hours of proving on a laptop). Needs the Stellar CLI and funded testnet identities named `breachproof-deployer`, `bp-hunter`, `bp-victim`:
+
+```sh
+cargo build --release -p breachproof-cli
+scripts/gate2.sh                                  # keys, report, snapshot, proof, bounty, claim, decrypt
+scripts/gate2-fix.sh out/gate2/<run> <bounty id>  # patch the vault, prove the fix, verify it on-chain
+```
+
+`STOP_BEFORE_PROVE=1 scripts/gate2.sh` runs the cheap steps only. Optional environment variables: `SEGMENT_PO2` (prover segment size; lower uses less memory), `REMOTE=user@host` (prove on a rented x86 server), `RECEIPT=path` (reuse a receipt), `ANTHROPIC_API_KEY` and `BREACHPROOF_MODEL` (only for `breachproof assist`). To deploy your own contracts, `IMAGE_ID=<official image id> scripts/setup-demo.sh`.
 
 Hunter CLI:
 
@@ -158,3 +194,7 @@ breachproof assist rule --offline --describe "someone could drain the vault" --t
 ## Credits
 
 RISC Zero (zkVM, Groth16), Nethermind's `stellar-risc0-verifier`, the Soroban host. Prior art: zkpoex (Ethereum) and Midnight proof-of-exploit.
+
+## License
+
+Apache-2.0, see [LICENSE](LICENSE).
