@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-on-dark.png">
+  <img src="assets/logo.png" alt="Breachproof" width="360">
+</picture>
+
 # Breachproof
 
 **Prove the break, get paid, then disclose: bug bounties on Stellar without trust on either side.**
