@@ -70,7 +70,7 @@ We would rather you know exactly what runs.
 | | State |
 |---|---|
 | Claim path: real Groth16 proof verified on Soroban, tiered payout, pause, report hash, report decrypted from the chain hash | **Verified live on testnet** (Gate 2, tx above, earlier contract) |
-| Final contracts deployed with the official prover image ID | **Live on testnet**; the first full run on them (proof and claim) was still proving when this was written |
+| Final contracts deployed with the official prover image ID | **Verified live on testnet** (29 Dec): real proof from the container build, claim paid and paused, report decrypted, disclosure clock and hunter record read back (claim tx below) |
 | Proven fix, disclosure clock, hunter record, cancel | **Contract tests and native replay on the patched vault**; the live run had not happened yet when this was written |
 | Rules 2 to 5 (supply, admin, auth, locked funds) | **Unit tests on hand-built ledger state**; no real exploit replayed against them |
 | Duplicate-claim blocking | **Contract tests**; not exercised on testnet |
@@ -92,7 +92,9 @@ Final deployment (28 Dec 2026):
 | Demo vault | `CAAT3UWS7XFTZ6Q5UQKB6J7TAF6X4D3LVKXURPXHYOJXY7Q6XBOBADOJ` |
 | Official prover image ID | `c83a67f39dd6823f94560175400c3c28e4672d0c55903625a5572a3346032e5d` |
 
-Verified end to end (Gate 2): a real Groth16 proof of the missing-auth exploit claimed a bounty in one transaction, paid by proven damage (61.53% drained, full tier), paused the vault, recorded the report hash, and the protocol decrypted the report from the on-chain hash. Transaction: `eebe5f2918efa7ea969161095cf4cd53199d907f0730ed3a5bee0eeabb94e141` on the earlier bounty contract (`CDR6ONPP...GENR`).
+Verified end to end on the final contracts (28 Dec 2026): bounty 0 on `CCX3DETT...JUW5`, a real Groth16 proof from the official prover image `c83a67f3...2e5d` (8,476 s, 7,995,392 cycles, 260-byte seal). Create tx `54c50b3b23e0aaad3f0cf7710b40ad4041811b47d44ecaa76b250f742668f439`; **claim tx `079f8a7c6c7cdb79539663cdf790e256feda3471bc1a1cf6d29cc954e26ef4a0`**: 20 XLM paid at the 100% tier (61.53% drained), vault paused in the same transaction, report hash recorded and checked, report decrypted from the chain hash, patch deadline set, hunter record shows 1 finding.
+
+Earlier run on the previous contract (Gate 2): a real Groth16 proof of the missing-auth exploit claimed a bounty in one transaction, paid by proven damage (61.53% drained, full tier), paused the vault, recorded the report hash, and the protocol decrypted the report from the on-chain hash. Transaction: `eebe5f2918efa7ea969161095cf4cd53199d907f0730ed3a5bee0eeabb94e141` on the earlier bounty contract (`CDR6ONPP...GENR`).
 
 ## Benchmarks
 
