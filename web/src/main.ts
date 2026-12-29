@@ -1,6 +1,6 @@
 import { getAddress, requestAccess, signTransaction } from "@stellar/freighter-api";
 import {
-  type BountyView, type Signer, fetchWasmHash, getClaim, getDisclosure, getFix, getHunter, latestLedger, buildTimeline, RULES, type TimelineStep, listBounties, postBounty, trackClaim, xlmToStroops,
+  type BountyView, type Signer, fetchWasmHash, findTx, getClaim, getDisclosure, getFix, getHunter, latestLedger, buildTimeline, RULES, type TimelineStep, listBounties, postBounty, trackClaim, xlmToStroops,
 } from "./chain.ts";
 import { DEMO, EXPLORER_TX, EXPLOIT_IMAGE_ID, NATIVE_XLM_CONTRACT, NETWORK_PASSPHRASE } from "./config.ts";
 
@@ -187,6 +187,20 @@ function card(b: BountyView): HTMLElement {
       paint(buildTimeline({ ...base, claim, fix, disclosure, now }));
       pill.textContent = fix ? "Paid · fix verified" : "Paid · awaiting fix";
       pill.classList.toggle("fixed", !!fix);
+      const addLink = (prefix: string, hash: string | null) => {
+        if (!hash) return;
+        const li = Array.from(ol.children).find((x) => x.querySelector("b")?.textContent?.startsWith(prefix));
+        if (!li) return;
+        const a = document.createElement("a");
+        a.href = EXPLORER_TX + hash;
+        a.target = "_blank";
+        a.rel = "noopener";
+        a.className = "txlink";
+        a.textContent = `Transaction ${hash.slice(0, 8)}…${hash.slice(-6)}`;
+        li.append(a);
+      };
+      if (claim) findTx(claim.claimedAt, "claim").then((h) => addLink("Proof verified", h));
+      if (fix) findTx(fix.verifiedAt, "verify_fix").then((h) => addLink("Fix verified", h));
       if (!claim) return;
       for (const [k, v] of [["Paid to", short(claim.hunter)], ["Report hash", short(claim.reportHash)]]) {
         const a = document.createElement("span");

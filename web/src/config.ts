@@ -1,6 +1,7 @@
 // Testnet deployment the page talks to. Update after each deployment (deployments/testnet.toml).
 export const RPC_URL = "https://soroban-testnet.stellar.org";
 export const NETWORK_PASSPHRASE = "Test SDF Network ; September 2015";
+export const HORIZON_URL = "https://horizon-testnet.stellar.org";
 export const EXPLORER_TX = "https://stellar.expert/explorer/testnet/tx/";
 
 export const BOUNTY_CONTRACT = "CCX3DETT6GFB3LETKVGPUJ6HLMLXVLQVEBYMFRWLOAWIR6U7KA6PJUW5";

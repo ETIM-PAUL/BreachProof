@@ -1,7 +1,7 @@
 import {
   Account, Address, Contract, Keypair, StrKey, TransactionBuilder, nativeToScVal, rpc, scValToNative, xdr,
 } from "@stellar/stellar-sdk";
-import { BOUNTY_CONTRACT, NETWORK_PASSPHRASE, READ_ACCOUNT, RPC_URL } from "./config.ts";
+import { BOUNTY_CONTRACT, HORIZON_URL, NETWORK_PASSPHRASE, READ_ACCOUNT, RPC_URL } from "./config.ts";
 
 export const server = new rpc.Server(RPC_URL);
 
@@ -395,4 +395,29 @@ export function buildTimeline(t: TimelineInput): TimelineStep[] {
   const may = !!d && (d.fixed || d.publishable || t.now > d.deadline);
   steps.push({ label: "Hunter may publish", detail: may ? "Fixed or past the deadline: disclosure is open" : "Embargoed until the fix is proven or the deadline passes", state: may ? "done" : "todo" });
   return steps;
+}
+
+/**
+ * The hash of the transaction that called `fn` on `contract` in `ledger`. The contract stores the
+ * ledger of a claim and of a fix but not the transaction, so this reads the ledger's operations
+ * from Horizon. Returns null if it cannot be found or Horizon is unreachable.
+ */
+export async function findTx(ledger: number, fn: string, contract = BOUNTY_CONTRACT): Promise<string | null> {
+  try {
+    let url: string | null = `${HORIZON_URL}/ledgers/${ledger}/operations?limit=200&include_failed=false`;
+    for (let page = 0; url && page < 5; page++) {
+      const r = await (await fetch(url)).json();
+      const records: any[] = r?._embedded?.records ?? [];
+      for (const o of records) {
+        if (o.type !== "invoke_host_function" || !Array.isArray(o.parameters) || o.parameters.length < 2) continue;
+        try {
+          const c = scValToNative(xdr.ScVal.fromXDR(o.parameters[0].value, "base64"));
+          const f = scValToNative(xdr.ScVal.fromXDR(o.parameters[1].value, "base64"));
+          if (String(c) === contract && String(f) === fn) return o.transaction_hash as string;
+        } catch { /* not a contract call */ }
+      }
+      url = records.length === 200 ? (r?._links?.next?.href ?? null) : null;
+    }
+  } catch { /* offline or rate limited: the card simply shows no link */ }
+  return null;
 }

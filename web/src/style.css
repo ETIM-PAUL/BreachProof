@@ -176,3 +176,5 @@ footer { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wr
   form.inline, .actions, .row { flex-wrap: wrap; }
   .run dl > div { grid-template-columns: 1fr; gap: 2px; }
 }
+
+.timeline li a.txlink { font: 500 12px var(--mono); margin-top: 2px; width: fit-content; }

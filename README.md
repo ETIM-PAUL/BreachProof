@@ -63,6 +63,16 @@ patch the contract
 
 The demo target is a share vault with two planted bugs: `withdraw` never calls `require_auth`, and `deposit` rounds shares up.
 
+## Screenshots
+
+The web app (Stellar testnet): [Overview](assets/app-overview.png), [Bounties](assets/app-bounties.png) and [Post a bounty](assets/app-post.png). Each paid or fixed step links to its transaction.
+
+![Overview](assets/app-overview.png)
+
+![Bounties, with the claim and fix transactions linked](assets/app-bounties.png)
+
+![Post a bounty](assets/app-post.png)
+
 ## Status: what is real, what is tested only
 
 We would rather you know exactly what runs.
@@ -186,17 +196,20 @@ breachproof assist rule --offline --describe "someone could drain the vault" --t
 - Raise the payout tier or swap the report hash by editing the journal.
 - Use a proof from another prover program, for other code, from an old snapshot, from the future, or for another network.
 - Claim when the rule holds.
+- Pull the escrow back early: a bounty cannot be cancelled for 30 days after posting, so hunters can rely on it.
 
-**Known limits (read these).**
+**Open limits (read these).** None of these is fixed in the deployed version. Fixing 1, 2 and 3 changes the zkVM program or the contract, which means a new image ID, a redeploy and a new proof.
 1. **The snapshot is not anchored to the chain.** The contract cannot tell a real snapshot from a fabricated one. A hunter could invent state (for example extra shares) on a correct contract and claim; loss is capped at that bounty's escrow. The fix is to commit key state facts in the journal and check them against the target's view functions at claim time. Not built.
 2. **Duplicate blocking keys on the call-sequence hash.** A trivial variation counts as a different exploit, so the same bug could pay twice across two bounties on the same code. Pausing the target on the first claim limits this.
-3. **The owner picks the reward token and the target.** A hostile token, or a target whose `pause` burns the budget, can make a claim revert. Hunters should simulate first (the CLI does) and accept only tokens they know.
-4. **The guardian role is shared.** The bounty contract is guardian of every vault that names it, so any bounty on that vault with pause-on-claim can pause it on a valid proof of a break.
-5. **The disclosure clock is a norm, not a lock.** Nothing stops a hunter publishing early or a protocol ignoring the deadline; the chain makes both visible.
-6. Every rule measures damage as tokens drained from the target; a rule that breaks without a drain pays the lowest tier.
-7. Reads do not extend storage lifetime. A non-native reward asset needs a trustline on the hunter's account.
-8. A bounty cannot be cancelled for 30 days after posting, so hunters can rely on the escrow.
-9. This is testnet software with a self-review, not an independent audit.
+3. **Every rule measures damage as tokens drained from the target.** A rule that breaks without a drain pays the lowest tier.
+4. **This is testnet software with a self-review, not an independent audit.**
+
+**Trust assumptions, by design.**
+- The owner picks the reward token and the target. A hostile token, or a target whose `pause` burns the budget, can make a claim revert. Hunters should simulate first (the CLI does) and accept only tokens they know.
+- The bounty contract is guardian of every vault that names it, so any bounty on that vault with pause-on-claim can pause it on a valid proof of a break.
+- The disclosure clock is a norm, not a lock. No chain can stop a hunter publishing early or a protocol ignoring the deadline; the chain makes both visible.
+
+**Operational notes.** Reads do not extend storage lifetime. A non-native reward asset needs a trustline on the hunter's account.
 
 ## Credits
 
