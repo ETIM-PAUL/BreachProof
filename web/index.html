@@ -11,13 +11,21 @@
   </head>
   <body>
     <header>
-      <div class="brand"><span class="mark" aria-hidden="true"></span>Breachproof</div>
+      <a class="brand" href="#home"><span class="mark" aria-hidden="true"></span>Breachproof</a>
+      <nav id="tabs" role="tablist" aria-label="Sections">
+        <a role="tab" href="#home" data-tab="home">Overview</a>
+        <a role="tab" href="#bounties" data-tab="bounties">Bounties</a>
+        <a role="tab" href="#post" data-tab="post">Post</a>
+        <a role="tab" href="#track" data-tab="track">Track a claim</a>
+        <a role="tab" href="#hunters" data-tab="hunters">Hunters</a>
+      </nav>
       <div class="wallet">
         <span id="net">Testnet</span>
         <button id="connect">Connect Freighter</button>
       </div>
     </header>
     <main>
+      <div class="view" data-view="home" role="tabpanel">
       <section class="intro">
         <div class="lede">
           <p class="kicker">Zero-knowledge bug bounty on Stellar</p>
@@ -42,14 +50,72 @@
         </ol>
       </section>
 
-      <section class="sec" id="bounties">
-        <h2>Bounties</h2>
-        <div id="list" class="list"><p class="muted">Loading…</p></div>
+      <section class="band">
+        <h2>The problem</h2>
+        <p class="lead">Today a researcher has to reveal the bug before knowing whether they will be paid, and the protocol has to trust a write-up. Both sides carry risk, and the report is the only evidence.</p>
       </section>
 
-      <section class="sec" id="post-sec">
-      <h2>Post a bounty</h2>
-      <form id="form" autocomplete="off">
+      <section class="band">
+        <h2>What changes</h2>
+        <div class="cols3">
+          <article>
+            <h3>The proof comes first</h3>
+            <p>The exploit runs inside a zero-knowledge VM against a snapshot of the contract's state. The chain gets a Groth16 proof that the rule broke, and nothing about how.</p>
+          </article>
+          <article>
+            <h3>Pay follows damage</h3>
+            <p>The reward scales with what the exploit drained. Draining 50% or more of the vault pays the full reward, 10% pays half, 1% pays a fifth, less pays 5%. The rest returns to the protocol.</p>
+          </article>
+          <article>
+            <h3>One transaction, then the fix</h3>
+            <p>The same transaction that pays also pauses the target and records the encrypted report's hash. The protocol patches, proves the exploit now fails, and the hunter may publish.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="band">
+        <h2>Rules you can bounty today</h2>
+        <ul class="rules">
+          <li><b>Solvency</b><span>No theft, and a share never becomes worth less.</span></li>
+          <li><b>Supply conservation</b><span>No tokens appear from nowhere.</span></li>
+          <li><b>Fixed admin</b><span>The admin never changes.</span></li>
+          <li><b>No transfer without auth</b><span>Nobody's tokens move unsigned.</span></li>
+          <li><b>No locked funds</b><span>Nothing is left unclaimable.</span></li>
+        </ul>
+      </section>
+
+      <section class="band">
+        <h2>Who it is for</h2>
+        <div class="cols2">
+          <article>
+            <h3>Protocols</h3>
+            <p>Escrow a reward against a rule for your contract. You pay only when a proof verifies on-chain, and your contract pauses the moment it does.</p>
+            <a class="btn" href="#post">Post a bounty</a>
+          </article>
+          <article>
+            <h3>Security researchers</h3>
+            <p>Prove the break before you disclose it. Every paid finding and verified fix lands in a public on-chain record tied to your address.</p>
+            <a class="btn ghost" href="#bounties">Browse bounties</a>
+          </article>
+        </div>
+      </section>
+
+      <section class="band honest">
+        <h2>What is real</h2>
+        <p class="lead">Breachproof runs on Stellar testnet. The claim and the fix above were proven with real Groth16 proofs and verified by a Soroban contract. One known limit: the contract cannot yet tell a real state snapshot from an invented one, so losses are capped at each bounty's escrow. <a href="https://github.com/ETIM-PAUL/BreachProof#status-what-is-real-what-is-tested-only" target="_blank" rel="noopener">The full status table is in the README.</a></p>
+      </section>
+      </div>
+
+      <div class="view page" data-view="bounties" role="tabpanel" hidden>
+        <h1 class="page-title">Bounties</h1>
+        <p class="muted">Every bounty on the contract, with its timeline from funding to disclosure.</p>
+        <div id="list" class="list"><p class="muted">Loading…</p></div>
+      </div>
+
+      <div class="view page" data-view="post" role="tabpanel" hidden>
+        <h1 class="page-title">Post a bounty</h1>
+        <p class="muted">Escrow a reward for one rule on one contract. Connect Freighter first.</p>
+        <form id="form" autocomplete="off">
         <div class="grid">
           <label>Reward (XLM)
             <input id="reward" value="100" inputmode="decimal" />
@@ -108,11 +174,12 @@
         </div>
         <p id="status" role="status"></p>
       </form>
-      </section>
+      </div>
 
-      <section class="sec" id="tracker">
-        <h2>Track a claim</h2>
+      <div class="view page" data-view="track" role="tabpanel" hidden>
+        <h1 class="page-title">Track a claim</h1>
         <p class="muted">Paste the transaction hash printed by <code>breachproof submit</code>. The page follows it until the bounty is paid.</p>
+        <div id="tracker">
         <form id="trackform" class="inline" autocomplete="off">
           <input class="mono" id="txhash" placeholder="transaction hash (64 hex characters)" spellcheck="false" />
           <button type="submit" id="track">Track</button>
@@ -122,19 +189,24 @@
           <li id="s-paid"><b>Paid</b><span>Proof verified on-chain and reward sent to the hunter</span></li>
         </ol>
         <p id="trackmsg" role="status"></p>
-      </section>
+        </div>
+      </div>
 
-      <section class="sec" id="hunter">
-        <h2>Hunter record</h2>
+      <div class="view page" data-view="hunters" role="tabpanel" hidden>
+        <h1 class="page-title">Hunter record</h1>
         <p class="muted">Every address builds a public record on-chain: findings paid and fixes proven. No account needed.</p>
         <form id="hunterform" class="inline" autocomplete="off">
           <input class="mono" id="hunteraddr" placeholder="G… hunter address" spellcheck="false" />
           <button type="submit">Look up</button>
         </form>
         <div id="hunterout"></div>
-      </section>
-
+      </div>
     </main>
+    <footer>
+      <span>Breachproof, Stellar testnet</span>
+      <a href="https://github.com/ETIM-PAUL/BreachProof" target="_blank" rel="noopener">Source on GitHub</a>
+    </footer>
     <script type="module" src="/src/main.ts"></script>
+    <script type="module" src="/src/tabs.ts"></script>
   </body>
 </html>
