@@ -5,11 +5,21 @@
 
 # Breachproof
 
-**Prove the break, get paid, then disclose: bug bounties on Stellar without trust on either side.**
+**Prove the break, get paid, then disclose: escrowed bug bounties on Stellar, paid by zero-knowledge proof.**
 
-A protocol escrows a reward in a Soroban contract and picks a rule its contract must never break. A hunter runs the exploit privately inside the [RISC Zero](https://risczero.com) zkVM against the contract's real on-chain state and gets a Groth16 proof. One transaction verifies the proof through the Nethermind RISC Zero verifier on Soroban, pays the hunter by proven damage, pauses the target, and records the hash of the hunter's encrypted report. The exploit itself is never revealed.
+A protocol escrows a reward in a Soroban contract and picks a rule its contract must never break. A hunter runs the exploit privately inside the [RISC Zero](https://risczero.com) zkVM against a snapshot of the contract's ledger state and gets a Groth16 proof. One transaction verifies the proof through the Nethermind RISC Zero verifier on Soroban, pays the hunter by proven damage, pauses the target, and records the hash of the hunter's encrypted report. The exploit calls are never published.
 
-Built for Stellar Hacks: Full Orbit. Testnet only.
+Built for Stellar Hacks: Full Orbit. Testnet only. Read the [open limits](#threat-model) before trusting it with value.
+
+## Check it in five minutes
+
+| | |
+|---|---|
+| Live app | https://breachproof-blue.vercel.app |
+| Real proof verified, hunter paid, vault paused | [claim tx `079f8a7c...`](https://stellar.expert/explorer/testnet/tx/079f8a7c6c7cdb79539663cdf790e256feda3471bc1a1cf6d29cc954e26ef4a0) |
+| Same exploit proven to fail on the patched code | [fix tx `6a9b7148...`](https://stellar.expert/explorer/testnet/tx/6a9b7148eb6b63a3c050a5f8d5fcd179ad7681d8aad23111c16eb8b1f93689c3) |
+| Bounty contract | [`CCX3DETT...JUW5`](https://stellar.expert/explorer/testnet/contract/CCX3DETT6GFB3LETKVGPUJ6HLMLXVLQVEBYMFRWLOAWIR6U7KA6PJUW5) |
+| Run it locally | `scripts/demo.sh` (Rust only; no keys, no Docker) |
 
 ## Who it is for
 
@@ -19,12 +29,13 @@ Built for Stellar Hacks: Full Orbit. Testnet only.
 
 ## Why it is different
 
-Proof-of-exploit exists on Ethereum (zkpoex) and Midnight. Breachproof is the Stellar version, and adds:
+Proof-of-exploit is not a new idea: zkPoEX showed it on Ethereum. What Breachproof does is run it on Stellar against live contract state. The Soroban host executes the target's compiled WASM inside the zkVM, over a multi-entry ledger snapshot, with real auth and token calls. One prover program covers every bounty, so a protocol picks a rule instead of writing a circuit.
 
-- **Live-state proofs.** The exploit runs against a snapshot of real ledger entries, with the target's exact WASM hash committed in the proof.
+On top of that:
+
 - **Payout scaled by proven damage.** The guest measures how many tokens the exploit drained. A drain of 50% or more of the target's holdings pays 100% of the reward, 10% pays half, 1% pays a fifth, less pays 5%. The rest returns to the protocol in the same transaction.
 - **Automatic pause.** If the target names the bounty contract as its guardian, a paying claim pauses it in the same transaction.
-- **Fair exchange.** The proof commits to the hash of the encrypted report. A payout therefore guarantees the protocol can demand the matching report; the hunter never reveals before being paid.
+- **Report commitment.** The proof commits to the hash of the encrypted report, so the hunter is paid before revealing and cannot swap the report afterwards. It does not prove the report is useful, or force the hunter to hand it over.
 - **Proven fix.** After patching, anyone proves the same exploit now fails on the new code and the bounty shows "fix verified" on-chain.
 - **Disclosure clock.** The patch deadline is stored on-chain; the hunter may publish once the fix is proven or the deadline passes.
 - **Hunter record.** Each address accumulates paid findings and verified fixes on-chain.
@@ -84,8 +95,8 @@ We would rather you know exactly what runs.
 
 | | State |
 |---|---|
-| Claim path: real Groth16 proof verified on Soroban, tiered payout, pause, report hash, report decrypted from the chain hash | **Verified live on testnet** (Gate 2, tx above, earlier contract) |
-| Final contracts deployed with the official prover image ID | **Verified live on testnet** (29 Dec): real proof from the container build, claim paid and paused, report decrypted, disclosure clock and hunter record read back (claim tx below) |
+| Claim path: real Groth16 proof verified on Soroban, tiered payout, pause, report hash, report decrypted from the chain hash | **Verified live on testnet** (Gate 2 tx below, earlier contract) |
+| Final contracts deployed with the official prover image ID | **Verified live on testnet** (28 Dec): real proof from the container build, claim paid and paused, report decrypted, disclosure clock and hunter record read back (claim tx below) |
 | Proven fix, disclosure clock, hunter record | **Verified live on testnet** (29 Dec): the vault was upgraded to the patched code, a Groth16 proof showed the same exploit now fails, and `verify_fix` accepted it (fix tx below) |
 | Cancel | **Contract tests**; not exercised on testnet |
 | Rules 2 to 5 (supply, admin, auth, locked funds) | **Unit tests on hand-built ledger state**; no real exploit replayed against them |
@@ -93,7 +104,7 @@ We would rather you know exactly what runs.
 | AI assistant (`breachproof assist`) | **Tested with stand-in model replies**; never run against the real API. The model only proposes; everything is checked locally. |
 | Web app | Builds; the bounty list, timelines and claim tracker were exercised in a headless browser against testnet. The Freighter signing popup was **not** exercised in a real browser; posting was tested with a keypair signer. |
 | Contract tests | Use a **mock verifier** to test the claim logic; the real Groth16 verifier is exercised only on testnet. |
-| Snapshot authenticity | **Not enforced on-chain** (limit 1 below) |
+| Snapshot and code authenticity | **Not enforced** (limits 1 and 2 below). The live runs used honest snapshots fetched from testnet. |
 
 All work was done during the hackathon (first commit 18 Dec 2026).
 
@@ -122,25 +133,27 @@ Laptop (Apple Silicon, Docker 8 CPUs / 12 GB, emulated x86 prover container, RIS
 
 | | |
 |---|---|
-| Prove time, missing-auth exploit | 8,974 s (about 2.5 h) for 7.9M proven cycles |
+| Prove time, missing-auth exploit | 8,476 s for 8.0M cycles (final run); 8,974 s for 7.9M (earlier run) |
+| Prove time, fix proof | 12,989 s (about 3.6 h) for 13.1M cycles |
 | Seal / journal | 260 bytes / 302 bytes |
 | Native check before proving | about 1 s (5.5M to 11.0M cycles for the demo exploits) |
 | Claim transaction | 37.2M CPU instructions, 16 KB read, 18 KB written |
-| Claim fee | 1.2705 XLM, of which 99.7% is storage rent; the resource fee is 0.0037 XLM |
+| Fee charged, final run | 0.4345 XLM for the claim, 0.1187 XLM for the fix proof |
+| Fee, earlier benchmark claim | 1.2705 XLM, of which 99.7% was storage rent |
 | Contract size | bounty 44 KB, vault 15 KB |
 
 Not measured: proving on native x86 or GPU hardware, which should be much faster. Proving needs about 12 GB of memory for these settings.
 
 ## How to run
 
-**Fastest check, five minutes, no keys, no Docker, no network:**
+**Fastest check, about five minutes, no keys, no Docker** (the first build downloads Rust crates):
 
 ```sh
 git clone https://github.com/ETIM-PAUL/BreachProof && cd BreachProof
 scripts/demo.sh
 ```
 
-It replays the two planted exploits against a recorded snapshot of the demo vault inside the Soroban host, prints the verdict and the damage the bounty would pay on (`Broken(ForeignShares)`, 61.53% drained), shows that normal use does not break the rule, then runs the contract (including the negative claim suite), journal-format and replay tests. Needs Rust 1.99 (pinned by `rust-toolchain.toml`) and the RISC Zero toolchain (`curl -L https://risczero.com/install | bash && rzup install`).
+It replays the two planted exploits against a recorded snapshot of the demo vault inside the Soroban host, prints the verdict and the damage the bounty would pay on (`Broken(ForeignShares)`, 61.53% drained), shows that normal use does not break the rule, then runs the contract (including the negative claim suite), journal-format and replay tests. Needs Rust 1.99, which `rustup` installs from `rust-toolchain.toml`. The RISC Zero toolchain is not needed for this check.
 
 **The web app** (reads the live testnet contract; no environment variables, no secrets):
 
@@ -193,21 +206,24 @@ breachproof assist rule --offline --describe "someone could drain the vault" --t
 
 ## Threat model
 
-**What the proof guarantees.** Given a snapshot, the zkVM ran exactly the committed call sequence on exactly the committed WASM, signed by exactly one account, and the rule produced the committed verdict and damage. The contract checks the proof against the bounty's registered image ID, and every journal field against the registration: network, target contract, code hash, rule, token, verdict, snapshot age.
+**What the proof guarantees.** Given a snapshot, the zkVM ran exactly the committed call sequence on the code in that snapshot, signed by exactly one account, and the rule produced the committed verdict and damage. The contract checks the proof against the bounty's registered image ID, and every journal field against the registration: network, target contract, code hash, rule, token, verdict, snapshot age.
 
 **What an attacker cannot do** (all covered by tests, including the negative suite that runs in CI):
 - Take the money by submitting someone else's proof: the payout goes to the hunter inside the proof, and changing it breaks the seal.
 - Claim twice, on one bounty or across bounties, with the same proof or the same call sequence on the same code.
 - Raise the payout tier or swap the report hash by editing the journal.
-- Use a proof from another prover program, for other code, from an old snapshot, from the future, or for another network.
+- Use a proof from another prover program, or one whose journal names another code hash, an old or future ledger, or another network.
 - Claim when the rule holds.
 - Pull the escrow back early: a bounty cannot be cancelled for 30 days after posting, so hunters can rely on it.
 
-**Open limits (read these).** None of these is fixed in the deployed version. Fixing 1, 2 and 3 changes the zkVM program or the contract, which means a new image ID, a redeploy and a new proof.
-1. **The snapshot is not anchored to the chain.** The contract cannot tell a real snapshot from a fabricated one. A hunter could invent state (for example extra shares) on a correct contract and claim; loss is capped at that bounty's escrow. The fix is to commit key state facts in the journal and check them against the target's view functions at claim time. Not built.
-2. **Duplicate blocking keys on the call-sequence hash.** A trivial variation counts as a different exploit, so the same bug could pay twice across two bounties on the same code. Pausing the target on the first claim limits this.
-3. **Every rule measures damage as tokens drained from the target.** A rule that breaks without a drain pays the lowest tier.
-4. **This is testnet software with a self-review, not an independent audit.**
+**Open limits (read these).** None of these is fixed in the deployed version. Changing the zkVM program means a new image ID, a redeploy and new proofs.
+1. **The snapshot is not anchored to the chain.** The contract cannot tell a real snapshot from a fabricated one. A hunter could invent state (for example extra shares) on a correct contract and claim; loss is capped at that bounty's escrow. Checking key state facts against the target at claim time would narrow this. Not built.
+2. **Code bytes are not checked against their hash.** The replay trusts the snapshot's code entry, so a forged snapshot can run different WASM while the journal commits the target's real code hash. The fix is a SHA-256 check in the guest.
+3. **A fix proof has the same weakness.** `verify_fix` does not check that the target is running the new code on-chain, so "fix verified" is only as honest as the snapshot. The contract could compare the target's live executable hash. Not built.
+4. **Duplicate blocking keys on the call-sequence hash.** A trivial variation counts as a different exploit, so the same bug could pay twice across two bounties on the same code. Pausing the target on the first claim limits this.
+5. **The call-sequence hash is not salted.** After a claim, someone could guess a simple exploit and confirm the guess against the hash. Pausing the target limits the damage.
+6. **Every rule measures damage as tokens drained from the target.** A rule that breaks without a drain pays the lowest tier.
+7. **This is testnet software with a self-review, not an independent audit.**
 
 **Trust assumptions, by design.**
 - The owner picks the reward token and the target. A hostile token, or a target whose `pause` burns the budget, can make a claim revert. Hunters should simulate first (the CLI does) and accept only tokens they know.
@@ -218,7 +234,7 @@ breachproof assist rule --offline --describe "someone could drain the vault" --t
 
 ## Credits
 
-RISC Zero (zkVM, Groth16), Nethermind's `stellar-risc0-verifier`, the Soroban host. Prior art: zkpoex (Ethereum) and Midnight proof-of-exploit.
+RISC Zero (zkVM, Groth16), Nethermind's `stellar-risc0-verifier`, the Soroban host. Prior art: zkPoEX (Ethereum) and a Midnight proof-of-exploit.
 
 ## License
 
