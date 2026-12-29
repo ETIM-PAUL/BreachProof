@@ -3,12 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Breachproof — prove the break, get paid, then disclose</title>
+    <title>Breachproof: prove the break, get paid, then disclose</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap" />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
     <header>
-      <div class="brand"><span class="mark"></span>Breachproof</div>
+      <div class="brand"><span class="mark" aria-hidden="true"></span>Breachproof</div>
       <div class="wallet">
         <span id="net">Testnet</span>
         <button id="connect">Connect Freighter</button>
@@ -16,8 +19,21 @@
     </header>
     <main>
       <section class="intro">
-        <h1>Prove the break. Get paid. Then disclose.</h1>
-        <p>Breachproof is a bug bounty where the bug report is a zero-knowledge proof. A hunter proves, privately, that a contract breaks its rule. The chain checks the proof and pays automatically. Nothing about the bug is revealed until the hunter is paid.</p>
+        <div class="lede">
+          <p class="kicker">Zero-knowledge bug bounty on Stellar</p>
+          <h1>Prove the break.<br />Get paid.<br />Then disclose.</h1>
+          <p class="sub">A hunter proves, privately, that a contract breaks its rule. One transaction checks the proof, pays by the damage proven and pauses the contract. Nothing about the bug is revealed until the hunter is paid.</p>
+        </div>
+        <aside class="run" aria-label="Verified run on testnet">
+          <h2>Verified on testnet, 29 Dec 2026</h2>
+          <dl>
+            <div><dt>Rule broken</dt><dd>Solvency: 61.53% of the vault drained</dd></div>
+            <div><dt>Paid</dt><dd class="big">20 XLM <small>top tier</small></dd></div>
+            <div><dt>Proof</dt><dd>Groth16, 260-byte seal, 7,995,392 cycles</dd></div>
+            <div><dt>Claim</dt><dd><a href="https://stellar.expert/explorer/testnet/tx/079f8a7c6c7cdb79539663cdf790e256feda3471bc1a1cf6d29cc954e26ef4a0" target="_blank" rel="noopener">079f8a7c…26ef4a0</a></dd></div>
+            <div><dt>Fix proven</dt><dd><a href="https://stellar.expert/explorer/testnet/tx/6a9b7148eb6b63a3c050a5f8d5fcd179ad7681d8aad23111c16eb8b1f93689c3" target="_blank" rel="noopener">6a9b7148…93689c3</a> <small>ledger 6507537, before the deadline</small></dd></div>
+          </dl>
+        </aside>
         <ol class="how">
           <li><b>1. Post</b><span>A protocol picks a rule for its contract and escrows a reward.</span></li>
           <li><b>2. Prove</b><span>A hunter runs the exploit in a zero-knowledge VM and gets a proof, not a write-up.</span></li>
@@ -26,11 +42,12 @@
         </ol>
       </section>
 
-      <section>
+      <section class="sec" id="bounties">
         <h2>Bounties</h2>
         <div id="list" class="list"><p class="muted">Loading…</p></div>
       </section>
 
+      <section class="sec" id="post-sec">
       <h2>Post a bounty</h2>
       <form id="form" autocomplete="off">
         <div class="grid">
@@ -49,19 +66,19 @@
         </div>
 
         <label>Contract to protect
-          <input id="target" placeholder="C… contract address" spellcheck="false" />
+          <input class="mono" id="target" placeholder="C… contract address" spellcheck="false" />
         </label>
         <label>Code it must be running <small>(wasm hash, read from the chain)</small>
           <div class="row">
-            <input id="wasm" placeholder="64 hex characters" spellcheck="false" />
+            <input class="mono" id="wasm" placeholder="64 hex characters" spellcheck="false" />
             <button type="button" id="fetch" class="ghost">Read from chain</button>
           </div>
         </label>
         <label>Token the rule reads balances from
-          <input id="ruleToken" placeholder="C… token contract" spellcheck="false" />
+          <input class="mono" id="ruleToken" placeholder="C… token contract" spellcheck="false" />
         </label>
         <label>Your report key <small>(public key hunters encrypt reports to; make one with <code>breachproof report keygen</code>)</small>
-          <input id="reportKey" placeholder="64 hex characters" spellcheck="false" />
+          <input class="mono" id="reportKey" placeholder="64 hex characters" spellcheck="false" />
         </label>
         <label class="check">
           <input type="checkbox" id="pause" checked />
@@ -78,10 +95,10 @@
             </select>
           </label>
           <label>Reward token
-            <input id="rewardToken" spellcheck="false" />
+            <input class="mono" id="rewardToken" spellcheck="false" />
           </label>
           <label>Accepted prover program (image ID)
-            <input id="image" spellcheck="false" />
+            <input class="mono" id="image" spellcheck="false" />
           </label>
         </details>
 
@@ -91,12 +108,13 @@
         </div>
         <p id="status" role="status"></p>
       </form>
+      </section>
 
-      <section id="tracker">
+      <section class="sec" id="tracker">
         <h2>Track a claim</h2>
         <p class="muted">Paste the transaction hash printed by <code>breachproof submit</code>. The page follows it until the bounty is paid.</p>
         <form id="trackform" class="inline" autocomplete="off">
-          <input id="txhash" placeholder="transaction hash (64 hex characters)" spellcheck="false" />
+          <input class="mono" id="txhash" placeholder="transaction hash (64 hex characters)" spellcheck="false" />
           <button type="submit" id="track">Track</button>
         </form>
         <ol id="steps" class="steps" hidden>
@@ -106,11 +124,11 @@
         <p id="trackmsg" role="status"></p>
       </section>
 
-      <section id="hunter">
+      <section class="sec" id="hunter">
         <h2>Hunter record</h2>
         <p class="muted">Every address builds a public record on-chain: findings paid and fixes proven. No account needed.</p>
         <form id="hunterform" class="inline" autocomplete="off">
-          <input id="hunteraddr" placeholder="G… hunter address" spellcheck="false" />
+          <input class="mono" id="hunteraddr" placeholder="G… hunter address" spellcheck="false" />
           <button type="submit">Look up</button>
         </form>
         <div id="hunterout"></div>
