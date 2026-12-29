@@ -80,3 +80,8 @@ token = "CC36I4F5O7XRTYHRFCV3AVWHU5XUF74M553Z6KQRVN6LNIFHKL2QBONO"
 assets = 1300000
 shares = 130000
 victim_shares = 80000
+
+[final-run]
+claim_tx = "079f8a7c6c7cdb79539663cdf790e256feda3471bc1a1cf6d29cc954e26ef4a0"
+fix_tx = "6a9b7148eb6b63a3c050a5f8d5fcd179ad7681d8aad23111c16eb8b1f93689c3"
+patched_wasm_hash = "c896da75699b3bb26e5aaf8b6ce68e3413c4dfcd6fc24369cb86023a1b35aa21"

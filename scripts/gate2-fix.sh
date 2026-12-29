@@ -3,7 +3,8 @@
 #   resume vault -> restore the victim's shares -> exploit still works on the old code ->
 #   patch (upgrade the vault) -> exploit now fails -> prove that -> "fix verified" on-chain.
 # Usage: scripts/gate2-fix.sh <gate2-run-dir> <bounty-id>
-# Env: RECEIPT=path.json reuse an existing fix receipt; STOP_BEFORE_PROVE=1 do the cheap steps only.
+# Env: RECEIPT=path.json reuse an existing fix receipt; STOP_BEFORE_PROVE=1 do the cheap steps only;
+#      RESUME=1 skip the patch steps F1-F5 (vault already patched, <run>/fix/after.json already taken and still fresh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.risc0/bin:$PATH"
@@ -22,6 +23,7 @@ FIXDIR="$W/fix"; mkdir -p "$FIXDIR"
 VICTIM_ADDR=$(stellar keys address $VICTIM)
 SHARES=80000   # what demo/exploit-missing-auth.json redeems
 
+if [ -z "${RESUME:-}" ]; then
 step "F1. the protocol resumes the vault the claim paused"
 [ "$(vlt $HUNTER paused)" = false ] || vlt $OWNER unpause >/dev/null
 echo "paused: $(vlt $HUNTER paused)"
@@ -54,6 +56,12 @@ $B snapshot --keys demo/vault-keys.json --out "$FIXDIR/after.json"
 $B prove --fix --snapshot "$FIXDIR/after.json" --calls demo/exploit-missing-auth.json --rule demo/rule-solvency.json --dry-run | tee "$FIXDIR/after.txt"
 grep -q "Holds" "$FIXDIR/after.txt" || { echo "FAIL: the exploit still works after the patch"; exit 1; }
 [ -z "${STOP_BEFORE_PROVE:-}" ] || { echo; echo "stopped before proving (STOP_BEFORE_PROVE)"; exit 0; }
+
+else
+  NEWHASH=$(shasum -a 256 fixtures/vault-patched.wasm | cut -d" " -f1)
+  [ -f "$FIXDIR/after.json" ] || { echo "RESUME needs $FIXDIR/after.json"; exit 1; }
+  echo "resuming with the snapshot $FIXDIR/after.json and patched code $NEWHASH"
+fi
 
 step "F6. hunter proves the fix (Groth16)"
 if [ -n "${RECEIPT:-}" ]; then cp "$RECEIPT" "$FIXDIR/receipt.json"
