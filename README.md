@@ -84,6 +84,8 @@ All work was done during the hackathon (first commit 18 Dec 2026).
 
 ## Live on testnet
 
+Web app: https://breachproof-blue.vercel.app (reads the live bounty from testnet).
+
 Final deployment (28 Dec 2026):
 
 | | |
