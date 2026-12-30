@@ -208,7 +208,7 @@ mod create {
 
 mod claim {
     use super::*;
-    use public_result::{PublicResult, REASON_FOREIGN_SHARES};
+    use public_result::{PublicResult, REASON_FOREIGN_SHARES, REASON_PRICE_FELL};
     use soroban_sdk::testutils::{Address as _, Ledger};
     use soroban_sdk::token::{StellarAssetClient, TokenClient};
 
@@ -375,12 +375,26 @@ mod claim {
     }
 
     #[test]
-    fn a_different_call_sequence_is_a_different_exploit() {
+    fn varying_the_calls_does_not_make_the_same_break_a_new_finding() {
+        let c = setup();
+        second_bounty(&c, CODE);
+        assert!(try_claim_on(&c, 0, &good(&c.env)));
+        // Other call arguments or order, same rule broken the same way on the same code.
+        let mut variant = good(&c.env);
+        variant.calls_hash = [0x77; 32];
+        variant.damage = variant.damage / 2;
+        assert!(!try_claim_on(&c, 1, &variant));
+        assert_eq!(c.bounty.get_bounty(&1).status, Status::Open);
+    }
+
+    #[test]
+    fn breaking_the_rule_a_different_way_is_a_different_finding() {
         let c = setup();
         second_bounty(&c, CODE);
         assert!(try_claim_on(&c, 0, &good(&c.env)));
         let mut other = good(&c.env);
         other.calls_hash = [0x77; 32];
+        other.reason = REASON_PRICE_FELL;
         assert!(try_claim_on(&c, 1, &other));
     }
 
@@ -530,6 +544,7 @@ mod claim {
         assert!(try_claim_on(&c, 0, &good(&c.env)));
         let mut other = good(&c.env);
         other.calls_hash = [0x77; 32];
+        other.reason = REASON_PRICE_FELL;
         assert!(try_claim_on(&c, 1, &other));
         assert_eq!(c.bounty.hunter_record(&me), HunterRecord { findings: 2, fixes: 0, fixes_in_time: 0 });
         assert_eq!(c.bounty.hunter_bounties(&me), soroban_sdk::vec![&c.env, 0u32, 1]);

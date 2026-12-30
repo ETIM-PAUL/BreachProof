@@ -16,6 +16,7 @@ fn input(calls_json: &str) -> ReplayInput {
         calls: callfile::parse(calls_json).unwrap(),
         rule: callfile::parse_rule(include_str!("../../../fixtures/rule-solvency.json")).unwrap(),
         report_hash: [0x42; 32],
+        salt: [0x11; 32],
     }
 }
 
@@ -233,4 +234,28 @@ fn a_snapshot_without_the_target_code_is_refused() {
     i.snapshot.entries.retain(|e| !matches!(LedgerEntryData::from_xdr(&e.data, Limits::none()), Ok(LedgerEntryData::ContractCode(_))));
     i.expected_snapshot_hash = i.snapshot.hash();
     assert!(replay(&i).unwrap_err().contains("target code is not in the snapshot"));
+}
+
+#[test]
+fn the_salt_blinds_the_call_hash() {
+    let a = replay(&input(MISSING_AUTH)).unwrap();
+    let mut other = input(MISSING_AUTH);
+    other.salt = [0x22; 32];
+    let b = replay(&other).unwrap();
+    assert_ne!(a.calls_hash, b.calls_hash, "the same calls with another salt hash differently");
+    assert_eq!(a.verdict, b.verdict);
+    // Without the salt the hash cannot be recomputed from the calls alone.
+    let plain = replay::calls_hash(&[0; 32], &input(MISSING_AUTH).calls);
+    assert_ne!(plain, a.calls_hash);
+    assert_eq!(replay::calls_hash(&[0x11; 32], &input(MISSING_AUTH).calls), a.calls_hash);
+}
+
+#[test]
+fn the_fix_proof_matches_the_exploit_only_with_the_same_salt() {
+    let exploit = replay(&input(MISSING_AUTH)).unwrap();
+    let fixed_same = replay(&input_on(upgraded(PATCHED), MISSING_AUTH)).unwrap();
+    assert_eq!(fixed_same.calls_hash, exploit.calls_hash);
+    let mut wrong = input_on(upgraded(PATCHED), MISSING_AUTH);
+    wrong.salt = [0x99; 32];
+    assert_ne!(replay(&wrong).unwrap().calls_hash, exploit.calls_hash);
 }

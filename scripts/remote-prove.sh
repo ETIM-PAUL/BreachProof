@@ -23,7 +23,7 @@ COPYFILE_DISABLE=1 tar c --no-xattrs --exclude=./target --exclude=./.git --exclu
 scp -q "$SNAP" "$HOST:$RDIR/in/snapshot.json"; scp -q "$CALLS" "$HOST:$RDIR/in/calls.json"; scp -q "$RULE" "$HOST:$RDIR/in/rule.json"
 
 echo "== prove (native; the first run also builds the prover image)"
-$SSH "cd $RDIR && sudo -E env REPORT_HASH='${REPORT_HASH:-}' SEGMENT_PO2='${SEGMENT_PO2:-20}' docker/prove-exploit.sh in/snapshot.json in/calls.json in/rule.json out/receipt.json"
+$SSH "cd $RDIR && sudo -E env SALT='${SALT:-}' REPORT_HASH='${REPORT_HASH:-}' SEGMENT_PO2='${SEGMENT_PO2:-20}' docker/prove-exploit.sh in/snapshot.json in/calls.json in/rule.json out/receipt.json"
 
 echo "== download receipt"
 mkdir -p "$(dirname "$OUT")"

@@ -25,7 +25,8 @@ fn main() {
     let expected_snapshot_hash = snapshot.hash();
     let rule = callfile::parse_rule(&std::fs::read_to_string(rule_path).unwrap()).unwrap();
     let report_hash: [u8; 32] = std::env::var("REPORT_HASH").map(|h| hex::decode(h).unwrap().try_into().unwrap()).unwrap_or([0x42; 32]);
-    let input = ReplayInput { snapshot, expected_snapshot_hash, calls, rule, report_hash };
+    let salt: [u8; 32] = std::env::var("SALT").map(|h| hex::decode(h).unwrap().try_into().unwrap()).unwrap_or([0; 32]);
+    let input = ReplayInput { snapshot, expected_snapshot_hash, calls, rule, report_hash, salt };
 
     let native = replay(&input).expect("native replay failed");
 

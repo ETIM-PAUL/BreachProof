@@ -53,7 +53,7 @@ echo "upgraded"
 
 step "F5. hunter replays the same exploit on the patched vault"
 $B snapshot --keys demo/vault-keys.json --out "$FIXDIR/after.json"
-$B prove --fix --snapshot "$FIXDIR/after.json" --calls demo/exploit-missing-auth.json --rule demo/rule-solvency.json --dry-run | tee "$FIXDIR/after.txt"
+$B prove --fix --snapshot "$FIXDIR/after.json" --calls demo/exploit-missing-auth.json --rule demo/rule-solvency.json --salt "$W/salt.txt" --dry-run | tee "$FIXDIR/after.txt"
 grep -q "Holds" "$FIXDIR/after.txt" || { echo "FAIL: the exploit still works after the patch"; exit 1; }
 [ -z "${STOP_BEFORE_PROVE:-}" ] || { echo; echo "stopped before proving (STOP_BEFORE_PROVE)"; exit 0; }
 
@@ -64,6 +64,8 @@ else
 fi
 
 step "F6. hunter proves the fix (Groth16)"
+[ -f "$W/salt.txt" ] || { echo "FAIL: $W/salt.txt is missing; the fix proof must use the same salt as the exploit proof"; exit 1; }
+SALT=$(cat "$W/salt.txt"); export SALT
 if [ -n "${RECEIPT:-}" ]; then cp "$RECEIPT" "$FIXDIR/receipt.json"
 else docker/prove-exploit.sh "$FIXDIR/after.json" demo/exploit-missing-auth.json demo/rule-solvency.json "$FIXDIR/receipt.json"; fi
 

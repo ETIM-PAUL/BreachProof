@@ -21,7 +21,7 @@ pub mod rules;
 
 pub use rules::{BrokenReason, RuleId, RuleSpec, Verdict};
 
-pub const CALLS_DOMAIN: &[u8] = b"breachproof.calls.v1";
+pub const CALLS_DOMAIN: &[u8] = b"breachproof.calls.v2";
 
 // Network settings that only affect TTL/rent bookkeeping, not execution results.
 const BASE_RESERVE: u32 = 5_000_000;
@@ -48,6 +48,10 @@ pub struct ReplayInput {
     pub rule: RuleSpec,
     /// sha256 of the encrypted report; committed so payment guarantees delivery.
     pub report_hash: [u8; 32],
+    /// The hunter's secret salt. It is mixed into the committed call hash so nobody can
+    /// guess an exploit and check the guess against the public hash. The fix proof must
+    /// use the same salt, which is why it belongs in the report.
+    pub salt: [u8; 32],
 }
 
 /// One ledger entry whose value differs after the replay.
@@ -84,13 +88,15 @@ pub struct ReplayOutput {
     pub changes: Vec<Change>,
 }
 
-pub fn calls_hash(calls: &[Call]) -> [u8; 32] {
+/// Commitment to the call sequence: sha256 over the domain, the secret salt and every call.
+pub fn calls_hash(salt: &[u8; 32], calls: &[Call]) -> [u8; 32] {
     let mut h = Sha256::new();
     let put = |h: &mut Sha256, b: &[u8]| {
         h.update((b.len() as u32).to_be_bytes());
         h.update(b);
     };
     put(&mut h, CALLS_DOMAIN);
+    h.update(salt);
     h.update((calls.len() as u32).to_be_bytes());
     for c in calls {
         put(&mut h, &c.host_fn);
@@ -320,7 +326,7 @@ pub fn replay(input: &ReplayInput) -> Result<ReplayOutput, String> {
 
     Ok(ReplayOutput {
         snapshot_hash: snap.hash(),
-        calls_hash: calls_hash(&input.calls),
+        calls_hash: calls_hash(&input.salt, &input.calls),
         ledger_seq: snap.ledger_seq,
         network_id: snap.network_id,
         rule: input.rule.clone(),

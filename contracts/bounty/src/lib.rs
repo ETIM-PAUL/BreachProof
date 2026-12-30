@@ -205,8 +205,8 @@ enum Key {
     Claim(u32),
     NextId,
     Bounty(u32),
-    /// An exploit already paid: target, target code, rule, hash of its call sequence.
-    Seen(BytesN<32>, BytesN<32>, u32, BytesN<32>),
+    /// A kind of break already paid: target, target code, rule, and what broke (the reason code).
+    Seen(BytesN<32>, BytesN<32>, u32, u32),
 }
 
 fn bump(env: &Env, key: &Key) {
@@ -301,10 +301,12 @@ impl Bounty {
         assert!(r.ledger_seq <= now, "snapshot is from the future");
         assert!(now - r.ledger_seq <= max_age, "snapshot too old");
 
-        // The same call sequence against the same code and rule pays once, whichever
-        // bounty it is submitted to. A copied proof still names the original hunter.
-        let seen = Key::Seen(r.target_contract.clone(), r.target_wasm_hash.clone(), r.rule_id, r.calls_hash.clone());
-        assert!(!env.storage().persistent().has(&seen), "exploit already claimed");
+        // A kind of break (the same rule broken the same way) on the same code pays once,
+        // whichever bounty it is submitted to, however the calls were varied. A different
+        // way of breaking the rule is a different finding. A copied proof still names the
+        // original hunter.
+        let seen = Key::Seen(r.target_contract.clone(), r.target_wasm_hash.clone(), r.rule_id, r.reason);
+        assert!(!env.storage().persistent().has(&seen), "this break is already claimed on this code");
 
         // The journal digest is what the zkVM program committed to.
         let digest: BytesN<32> = env.crypto().sha256(&journal).into();

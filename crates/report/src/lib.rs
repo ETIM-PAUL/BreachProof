@@ -42,6 +42,13 @@ pub struct KeyPair {
     pub public: [u8; 32],
 }
 
+/// 32 random bytes from the operating system.
+pub fn random_bytes() -> [u8; 32] {
+    let mut b = [0u8; 32];
+    OsRng.fill_bytes(&mut b);
+    b
+}
+
 pub fn generate_keypair() -> KeyPair {
     let mut secret = [0u8; 32];
     OsRng.fill_bytes(&mut secret);

@@ -56,6 +56,10 @@ enum Cmd {
         /// Prove the fix: the exploit should now fail on the patched target. Use with `submit --fix`.
         #[arg(long)]
         fix: bool,
+        /// The secret salt blinding the committed call hash (64 hex characters, or a file holding them).
+        /// A new exploit proof makes one and saves it next to the receipt; a fix proof must reuse it.
+        #[arg(long)]
+        salt: Option<String>,
         /// Repository root, where docker/prove-exploit.sh lives.
         #[arg(long, default_value = ".")]
         root: String,
@@ -199,6 +203,21 @@ struct Receipt {
     image_id: String,
 }
 
+/// 32 random bytes that blind the call hash.
+fn new_salt() -> [u8; 32] {
+    report::random_bytes()
+}
+
+/// A salt given as 64 hex characters, or as a file holding them.
+fn parse_salt(arg: &str) -> Result<[u8; 32]> {
+    let text = match std::fs::read_to_string(arg) {
+        Ok(t) => t,
+        Err(_) => arg.to_string(),
+    };
+    let bytes = hex::decode(text.trim()).context("the salt is not hex")?;
+    bytes.try_into().map_err(|_| anyhow::anyhow!("the salt must be 32 bytes (64 hex characters)"))
+}
+
 fn load_snapshot(path: &str) -> Result<Snapshot> {
     serde_json::from_str(&std::fs::read_to_string(path).with_context(|| format!("reading {path}"))?)
         .with_context(|| format!("{path} is not a snapshot file"))
@@ -217,7 +236,7 @@ fn main() -> Result<()> {
             println!("snapshot written to {out}");
             println!("  ledger {}  entries {}  hash {}", s.ledger_seq, s.entries.len(), hex::encode(s.hash()));
         }
-        Cmd::Prove { snapshot, calls, rule, out, report, local, dry_run, fix, root } => {
+        Cmd::Prove { snapshot, calls, rule, out, report, local, dry_run, fix, salt, root } => {
             // Run the exploit natively first: it takes seconds and tells the
             // hunter whether proving (slow) is worth starting.
             let snap = load_snapshot(&snapshot)?;
@@ -230,7 +249,12 @@ fn main() -> Result<()> {
                 Some(f) => report::report_hash(&std::fs::read(f).with_context(|| format!("reading {f}"))?),
                 None => [0x42; 32], // placeholder: no report committed
             };
-            let input = ReplayInput { snapshot: snap, expected_snapshot_hash: hash, calls: call_list, rule: rule_spec, report_hash };
+            let (salt, fresh_salt) = match salt {
+                Some(s) => (parse_salt(&s)?, false),
+                None if fix => bail!("a fix proof needs the same --salt as the exploit proof (it is in <receipt>.salt, and belongs in your report)"),
+                None => (new_salt(), true),
+            };
+            let input = ReplayInput { snapshot: snap, expected_snapshot_hash: hash, calls: call_list, rule: rule_spec, report_hash, salt };
             let result = replay(&input).map_err(|e| anyhow::anyhow!("exploit failed to replay: {e}"))?;
             println!("native check: {:?}  (snapshot {})", result.verdict, hex::encode(&hash[..6]));
             if result.damage_reference > 0 {
@@ -258,17 +282,27 @@ fn main() -> Result<()> {
             if dry_run {
                 return Ok(());
             }
+            if fresh_salt {
+                let path = format!("{out}.salt");
+                if let Some(dir) = std::path::Path::new(&path).parent() {
+                    std::fs::create_dir_all(dir)?;
+                }
+                std::fs::write(&path, hex::encode(salt))?;
+                println!("salt written to {path}: keep it with your call file and put it in your report, the fix proof needs it");
+            }
             let status = if local {
                 Command::new("cargo")
                     .args(["run", "-p", "host", "--release", "--features", "prove", "--bin", "prove_exploit", "--", &snapshot, &calls, &rule, &out])
                     .current_dir(&root)
                     .env("REPORT_HASH", hex::encode(report_hash))
+                    .env("SALT", hex::encode(salt))
                     .env("VERIFIER_SELECTOR", std::env::var("VERIFIER_SELECTOR").unwrap_or_else(|_| "2f34b762".into()))
                     .status()
             } else {
                 Command::new("docker/prove-exploit.sh")
                     .args([&snapshot, &calls, &rule, &out])
                     .env("REPORT_HASH", hex::encode(report_hash))
+                    .env("SALT", hex::encode(salt))
                     .current_dir(&root)
                     .status()
             }

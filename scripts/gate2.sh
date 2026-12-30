@@ -38,10 +38,12 @@ step "2. hunter encrypts the report"
 printf 'Gate 2 report %s\nwithdraw() never calls user.require_auth(): anyone can redeem another holder shares.\n' "$(date -u +%FT%TZ)" > "$W/report.txt"
 $B report encrypt --report "$W/report.txt" --key "$KEY" --out "$W/report.enc" | tee "$W/enc.txt"
 REPORT_HASH=$(sed -n 's/^report hash: //p' "$W/enc.txt"); export REPORT_HASH
+# The secret that blinds the call hash on-chain. The fix proof needs the same one, so it is kept with the run.
+SALT=$(openssl rand -hex 32); export SALT; printf %s "$SALT" > "$W/salt.txt"
 
 step "3. hunter snapshots the live vault and checks the exploit natively"
 $B snapshot --keys demo/vault-keys.json --out "$W/snapshot.json"
-$B prove --snapshot "$W/snapshot.json" --calls demo/exploit-missing-auth.json --rule demo/rule-solvency.json --report "$W/report.enc" --dry-run
+$B prove --snapshot "$W/snapshot.json" --calls demo/exploit-missing-auth.json --rule demo/rule-solvency.json --report "$W/report.enc" --salt "$W/salt.txt" --dry-run
 [ -z "${STOP_BEFORE_PROVE:-}" ] || { echo; echo "stopped before proving (STOP_BEFORE_PROVE)"; exit 0; }
 
 step "4. hunter proves the exploit (Groth16)"
