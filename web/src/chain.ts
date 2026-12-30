@@ -70,6 +70,8 @@ export interface NewBounty {
   pauseOnClaim: boolean;
   /** Ledgers the protocol has to patch after a claim before the hunter may publish. */
   patchWindow: number;
+  /** How far a proven snapshot may differ from the live target, in basis points; 10000 turns the check off. */
+  anchorToleranceBps: number;
 }
 
 const bytes32 = (b: Uint8Array) => xdr.ScVal.scvBytes(b as never);
@@ -88,6 +90,7 @@ export function createBountyOp(owner: string, b: NewBounty, contract = BOUNTY_CO
     bytes32(hexToBytes(b.reportKey, "report key")),
     nativeToScVal(b.pauseOnClaim, { type: "bool" }),
     nativeToScVal(b.patchWindow, { type: "u32" }),
+    nativeToScVal(b.anchorToleranceBps, { type: "u32" }),
   );
 }
 
@@ -132,6 +135,8 @@ export interface BountyView {
   reportKey: string;
   pauseOnClaim: boolean;
   patchWindow: number;
+  /** null for a bounty on the first contract version, which had no live check. */
+  anchorToleranceBps: number | null;
   status: string;
 }
 
@@ -165,6 +170,7 @@ export async function listBounties(): Promise<BountyView[]> {
       reportKey: hex(b.report_key),
       pauseOnClaim: Boolean(b.pause_on_claim),
       patchWindow: Number(b.patch_window ?? 0),
+      anchorToleranceBps: b.anchor_tolerance_bps === undefined ? null : Number(b.anchor_tolerance_bps),
       status: Array.isArray(b.status) ? String(b.status[0]) : String(b.status),
     });
   }

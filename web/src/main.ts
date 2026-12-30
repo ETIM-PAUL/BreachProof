@@ -149,6 +149,7 @@ function card(b: BountyView): HTMLElement {
     ["Code", short(b.targetWasmHash)],
     ["Posted by", short(b.owner)],
     ["On claim", b.pauseOnClaim ? "Pauses the target" : "Target keeps running"],
+    ["Live check", b.anchorToleranceBps === null ? "None (first contract version)" : b.anchorToleranceBps >= 10_000 ? "Off" : `Snapshot within ${b.anchorToleranceBps / 100}% of the live target`],
   ]) {
     const a = document.createElement("span");
     a.textContent = k;
@@ -234,6 +235,7 @@ async function submit(ev: Event) {
         reportKey: input("reportKey").value,
         pauseOnClaim: input("pause").checked,
         patchWindow: Number($<HTMLSelectElement>("window").value),
+        anchorToleranceBps: Number($<HTMLSelectElement>("tolerance").value),
       },
       (s) => setStatus(s),
     );

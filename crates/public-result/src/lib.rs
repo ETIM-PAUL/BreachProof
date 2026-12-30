@@ -2,11 +2,11 @@
 //!
 //! Fixed-size, big-endian, no padding, so a Soroban contract can check fields
 //! at known offsets after hashing the journal for the verifier. FROZEN: any
-//! change bumps the magic (`BPR1` -> `BPR2`) and the guest's image ID.
+//! change bumps the magic (`BPR2` -> `BPR3`) and the guest's image ID.
 //!
 //! | offset | size | field |
 //! |-------:|-----:|-------|
-//! |      0 |    4 | magic `BPR1` |
+//! |      0 |    4 | magic `BPR2` |
 //! |      4 |   32 | network id (sha256 of the network passphrase) |
 //! |     36 |    4 | snapshot ledger number |
 //! |     40 |   32 | snapshot hash (state the exploit ran against) |
@@ -20,11 +20,13 @@
 //! |    206 |   32 | calls hash (identifies the exploit, blocks duplicate claims) |
 //! |    238 |   32 | report hash (sha256 of the encrypted report) |
 //! |    270 |   16 | damage: tokens the hunter extracted (u128) |
-//! |    286 |   16 | damage reference: vault assets before (u128) |
+//! |    286 |   16 | damage reference: the measure the damage is a share of (u128) |
+//! |    302 |   16 | anchor: the target's holdings of the rule token in the snapshot (u128) |
+//! |    318 |   16 | anchor: the target's total shares in the snapshot (u128) |
 #![no_std]
 
-pub const MAGIC: [u8; 4] = *b"BPR1";
-pub const LEN: usize = 302;
+pub const MAGIC: [u8; 4] = *b"BPR2";
+pub const LEN: usize = 334;
 
 pub const VERDICT_HOLDS: u8 = 0;
 pub const VERDICT_BROKEN: u8 = 1;
@@ -53,6 +55,10 @@ pub struct PublicResult {
     pub report_hash: [u8; 32],
     pub damage: u128,
     pub damage_reference: u128,
+    /// Facts about the snapshot the contract checks against the target's live state, so
+    /// a fabricated snapshot has to match the real chain on these.
+    pub anchor_assets: u128,
+    pub anchor_shares: u128,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +108,8 @@ impl PublicResult {
         w.put(&self.report_hash);
         w.put(&self.damage.to_be_bytes());
         w.put(&self.damage_reference.to_be_bytes());
+        w.put(&self.anchor_assets.to_be_bytes());
+        w.put(&self.anchor_shares.to_be_bytes());
         debug_assert_eq!(w.1, LEN);
         out
     }
@@ -145,6 +153,8 @@ impl PublicResult {
             report_hash: r.take(),
             damage: u128::from_be_bytes(r.take()),
             damage_reference: u128::from_be_bytes(r.take()),
+            anchor_assets: u128::from_be_bytes(r.take()),
+            anchor_shares: u128::from_be_bytes(r.take()),
         })
     }
 }
@@ -169,20 +179,24 @@ mod tests {
             report_hash: [8; 32],
             damage: 800_000,
             damage_reference: 1_300_000,
+            anchor_assets: 1_300_000,
+            anchor_shares: 130_000,
         }
     }
 
     #[test]
     fn layout_matches_the_table() {
         let b = sample().encode();
-        assert_eq!(b.len(), 302);
-        assert_eq!(&b[0..4], b"BPR1");
+        assert_eq!(b.len(), 334);
+        assert_eq!(&b[0..4], b"BPR2");
         assert_eq!(&b[36..40], &[1, 2, 3, 4]);
         assert_eq!(b[172], 1);
         assert_eq!(b[173], 2);
         assert_eq!(&b[174..206], &[6; 32]);
         assert_eq!(&b[270..286], &800_000u128.to_be_bytes());
         assert_eq!(&b[286..302], &1_300_000u128.to_be_bytes());
+        assert_eq!(&b[302..318], &1_300_000u128.to_be_bytes());
+        assert_eq!(&b[318..334], &130_000u128.to_be_bytes());
     }
 
     #[test]
@@ -193,7 +207,7 @@ mod tests {
     #[test]
     fn rejects_malformed_input() {
         let good = sample().encode();
-        assert_eq!(PublicResult::decode(&good[..301]), Err(DecodeError::BadLength));
+        assert_eq!(PublicResult::decode(&good[..333]), Err(DecodeError::BadLength));
         let mut b = good;
         b[0] = b'X';
         assert_eq!(PublicResult::decode(&b), Err(DecodeError::BadMagic));
@@ -227,6 +241,8 @@ mod tests {
         assert_eq!(h(&r.calls_hash), expected["calls_hash"]);
         assert_eq!(h(&r.report_hash), expected["report_hash"]);
         assert_eq!(std::format!("{}", r.damage), expected["damage"].as_str().unwrap());
+        assert_eq!(std::format!("{}", r.anchor_assets), expected["anchor_assets"].as_str().unwrap());
+        assert_eq!(std::format!("{}", r.anchor_shares), expected["anchor_shares"].as_str().unwrap());
         assert_eq!(&r.encode()[..], &bytes[..], "re-encoding must reproduce the guest journal");
     }
 }

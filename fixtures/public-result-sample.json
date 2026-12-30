@@ -9,8 +9,10 @@
   "broken": true,
   "reason": 2,
   "hunter": "GDME7LFVCCVMPBHVVBMMMGJKOSX5SHGEQDK4A4ZNRX3MWGUI2Q3JOAQ5",
-  "calls_hash": "c1d3064d5127109751916f7403bd5a70aebf435def89d436552d3157f11631d4",
+  "calls_hash": "ac23fb28355121b1229db766cdb281871daba7691941205e0f30d1f08f32ef42",
   "report_hash": "4242424242424242424242424242424242424242424242424242424242424242",
   "damage": "800000",
-  "damage_reference": "1300000"
+  "damage_reference": "1300000",
+  "anchor_assets": "1300000",
+  "anchor_shares": "130000"
 }

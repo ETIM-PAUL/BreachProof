@@ -161,6 +161,14 @@
               <option value="1555200">90 days</option>
             </select>
           </label>
+          <label>Live check on the hunter's snapshot <small>(at claim time the contract compares what the proof says the target holds, and its share supply, with the live target)</small>
+            <select id="tolerance">
+              <option value="500">Within 5%</option>
+              <option value="1000" selected>Within 10%</option>
+              <option value="2500">Within 25%</option>
+              <option value="10000">Off (no live check)</option>
+            </select>
+          </label>
           <label>Reward token
             <input class="mono" id="rewardToken" spellcheck="false" />
           </label>

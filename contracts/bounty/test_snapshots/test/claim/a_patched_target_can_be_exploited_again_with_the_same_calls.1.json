@@ -89,6 +89,9 @@
                 },
                 {
                   "u32": 1000
+                },
+                {
+                  "u32": 10000
                 }
               ]
             }
@@ -182,6 +185,9 @@
                 },
                 {
                   "u32": 1000
+                },
+                {
+                  "u32": 10000
                 }
               ]
             }
@@ -392,6 +398,14 @@
                 "map": [
                   {
                     "key": {
+                      "symbol": "anchor_tolerance_bps"
+                    },
+                    "val": {
+                      "u32": 10000
+                    }
+                  },
+                  {
+                    "key": {
                       "symbol": "created_at"
                     },
                     "val": {
@@ -526,6 +540,14 @@
               "durability": "persistent",
               "val": {
                 "map": [
+                  {
+                    "key": {
+                      "symbol": "anchor_tolerance_bps"
+                    },
+                    "val": {
+                      "u32": 10000
+                    }
+                  },
                   {
                     "key": {
                       "symbol": "created_at"

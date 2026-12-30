@@ -76,6 +76,10 @@ pub struct ReplayOutput {
     pub damage: u128,
     /// The target's holdings before the calls, which `damage` is measured against.
     pub damage_reference: u128,
+    /// What the snapshot says the target holds and how many shares it has: facts the
+    /// contract checks against the live target.
+    pub anchor_assets: u128,
+    pub anchor_shares: u128,
     pub target_wasm_hash: [u8; 32],
     /// Ed25519 key of the account that signed every call.
     pub hunter: [u8; 32],
@@ -211,6 +215,8 @@ impl ReplayOutput {
             report_hash: self.report_hash,
             damage: self.damage,
             damage_reference: self.damage_reference,
+            anchor_assets: self.anchor_assets,
+            anchor_shares: self.anchor_shares,
         }
     }
 }
@@ -324,6 +330,8 @@ pub fn replay(input: &ReplayInput) -> Result<ReplayOutput, String> {
         Verdict::Broken(_) => rules::damage(&input.rule, &ctx)?,
     };
 
+    let (anchor_assets, anchor_shares) = rules::anchors(&input.rule, &before_side)?;
+
     Ok(ReplayOutput {
         snapshot_hash: snap.hash(),
         calls_hash: calls_hash(&input.salt, &input.calls),
@@ -333,6 +341,8 @@ pub fn replay(input: &ReplayInput) -> Result<ReplayOutput, String> {
         verdict,
         damage,
         damage_reference,
+        anchor_assets,
+        anchor_shares,
         target_wasm_hash,
         hunter,
         report_hash: input.report_hash,

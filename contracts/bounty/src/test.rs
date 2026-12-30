@@ -27,6 +27,8 @@ fn decodes_the_golden_sample_like_the_guest_side() {
     assert_eq!(hex32(&v.report_hash), expected["report_hash"]);
     assert_eq!(v.damage.to_string(), expected["damage"].as_str().unwrap());
     assert_eq!(v.damage_reference.to_string(), expected["damage_reference"].as_str().unwrap());
+    assert_eq!(v.anchor_assets.to_string(), expected["anchor_assets"].as_str().unwrap());
+    assert_eq!(v.anchor_shares.to_string(), expected["anchor_shares"].as_str().unwrap());
 }
 
 #[test]
@@ -70,7 +72,7 @@ mod create {
 
     fn create(c: &Ctx, reward: i128, rule_id: u32) -> u32 {
         let b = |x: u8| BytesN::from_array(&c.env, &[x; 32]);
-        c.bounty.create_bounty(&c.owner, &c.token.address, &reward, &b(1), &b(2), &rule_id, &b(3), &b(4), &b(5), &false, &1_000)
+        c.bounty.create_bounty(&c.owner, &c.token.address, &reward, &b(1), &b(2), &rule_id, &b(3), &b(4), &b(5), &false, &1_000, &10_000)
     }
 
     #[test]
@@ -108,7 +110,7 @@ mod create {
         let c = setup();
         let b = |x: u8| BytesN::from_array(&c.env, &[x; 32]);
         for (w, ok) in [(0u32, false), (1, true), (MAX_PATCH_WINDOW, true), (MAX_PATCH_WINDOW + 1, false)] {
-            let r = c.bounty.try_create_bounty(&c.owner, &c.token.address, &10, &b(1), &b(2), &1, &b(3), &b(4), &b(5), &false, &w);
+            let r = c.bounty.try_create_bounty(&c.owner, &c.token.address, &10, &b(1), &b(2), &1, &b(3), &b(4), &b(5), &false, &w, &10_000);
             assert_eq!(r.is_ok(), ok, "window {w}");
         }
     }
@@ -118,7 +120,7 @@ mod create {
     fn a_bounty_cannot_name_a_different_prover_program() {
         let c = setup();
         let b = |x: u8| BytesN::from_array(&c.env, &[x; 32]);
-        c.bounty.create_bounty(&c.owner, &c.token.address, &100, &b(1), &b(2), &1, &b(3), &b(9), &b(5), &false, &1_000);
+        c.bounty.create_bounty(&c.owner, &c.token.address, &100, &b(1), &b(2), &1, &b(3), &b(9), &b(5), &false, &1_000, &10_000);
     }
 
     #[test]
@@ -178,14 +180,14 @@ mod create {
         for rule in 1..=5 {
             assert_eq!(c.bounty.get_bounty(&create(&c, 100, rule)).rule_id, rule);
         }
-        assert!(c.bounty.try_create_bounty(&c.owner, &c.token.address, &100, &BytesN::from_array(&c.env, &[1; 32]), &BytesN::from_array(&c.env, &[2; 32]), &6, &BytesN::from_array(&c.env, &[3; 32]), &BytesN::from_array(&c.env, &[4; 32]), &BytesN::from_array(&c.env, &[5; 32]), &false, &1_000).is_err());
+        assert!(c.bounty.try_create_bounty(&c.owner, &c.token.address, &100, &BytesN::from_array(&c.env, &[1; 32]), &BytesN::from_array(&c.env, &[2; 32]), &6, &BytesN::from_array(&c.env, &[3; 32]), &BytesN::from_array(&c.env, &[4; 32]), &BytesN::from_array(&c.env, &[5; 32]), &false, &1_000, &10_000).is_err());
     }
 
     #[test]
     fn an_owner_who_cannot_fund_the_reward_cannot_create_it() {
         let c = setup();
         let b = |x: u8| BytesN::from_array(&c.env, &[x; 32]);
-        let r = c.bounty.try_create_bounty(&c.owner, &c.token.address, &1_001, &b(1), &b(2), &1, &b(3), &b(4), &b(5), &false, &1_000);
+        let r = c.bounty.try_create_bounty(&c.owner, &c.token.address, &1_001, &b(1), &b(2), &1, &b(3), &b(4), &b(5), &false, &1_000, &10_000);
         assert!(r.is_err());
         assert_eq!(c.bounty.bounty_count(), 0);
         assert_eq!(c.token.balance(&c.owner), 1_000);
@@ -196,7 +198,7 @@ mod create {
         let c = setup();
         c.env.mock_auths(&[]);
         let b = |x: u8| BytesN::from_array(&c.env, &[x; 32]);
-        assert!(c.bounty.try_create_bounty(&c.owner, &c.token.address, &100, &b(1), &b(2), &1, &b(3), &b(4), &b(5), &false, &1_000).is_err());
+        assert!(c.bounty.try_create_bounty(&c.owner, &c.token.address, &100, &b(1), &b(2), &1, &b(3), &b(4), &b(5), &false, &1_000, &10_000).is_err());
     }
 
     #[test]
@@ -250,7 +252,7 @@ mod claim {
         let id = env.register(Bounty, (verifier, 100u32, BytesN::from_array(&env, &[4u8; 32])));
         let bounty = BountyClient::new(&env, &id);
         let b = |x: [u8; 32]| BytesN::from_array(&env, &x);
-        bounty.create_bounty(&owner, &sac.address(), &600, &b(TARGET), &b(CODE), &1, &b(RULE_TOKEN), &b(IMAGE), &b([5; 32]), &false, &1_000);
+        bounty.create_bounty(&owner, &sac.address(), &600, &b(TARGET), &b(CODE), &1, &b(RULE_TOKEN), &b(IMAGE), &b([5; 32]), &false, &1_000, &10_000);
         let token = TokenClient::new(&env, &sac.address());
         add_trustline(&env, &token);
         Ctx { bounty, token, env }
@@ -302,6 +304,8 @@ mod claim {
             report_hash: [8; 32],
             damage: 800_000,
             damage_reference: 1_300_000,
+            anchor_assets: 1_300_000,
+            anchor_shares: 130_000,
         }
     }
 
@@ -351,7 +355,7 @@ mod claim {
         let owner = Address::generate(&c.env);
         StellarAssetClient::new(&c.env, &c.token.address).mint(&owner, &1_000);
         let b = |x: [u8; 32]| BytesN::from_array(&c.env, &x);
-        c.bounty.create_bounty(&owner, &c.token.address, &300, &b(TARGET), &b(code), &1, &b(RULE_TOKEN), &b(IMAGE), &b([5; 32]), &false, &1_000);
+        c.bounty.create_bounty(&owner, &c.token.address, &300, &b(TARGET), &b(code), &1, &b(RULE_TOKEN), &b(IMAGE), &b([5; 32]), &false, &1_000, &10_000);
     }
 
     fn try_claim_on(c: &Ctx, id: u32, r: &PublicResult) -> bool {
@@ -934,7 +938,7 @@ mod claim {
             bytes.slice(bytes.len() - 32..).copy_into_slice(&mut raw);
             raw
         };
-        bounty.create_bounty(&owner, &sac.address(), &600, &b(target), &b(CODE), &1, &b(RULE_TOKEN), &b(IMAGE), &b([5; 32]), &pause, &1_000);
+        bounty.create_bounty(&owner, &sac.address(), &600, &b(target), &b(CODE), &1, &b(RULE_TOKEN), &b(IMAGE), &b([5; 32]), &pause, &1_000, &10_000);
         let c = Ctx { bounty, token, env };
         add_trustline(&c.env, &c.token);
         (c, vault)
@@ -978,5 +982,135 @@ mod claim {
         assert!(!vault.paused());
         assert_eq!(c.token.balance(&hunter(&c.env)), 600);
         assert_eq!(c.bounty.get_bounty(&0).status, Status::Paid);
+    }
+
+    /// Claims and fixes against a real deployed vault, with the live checks switched on.
+    mod live {
+        use super::*;
+        use soroban_sdk::address_payload::AddressPayload;
+
+        const VAULT_WASM: &[u8] = include_bytes!("../../../fixtures/vault-patched.wasm");
+
+        fn id_of(a: &Address) -> [u8; 32] {
+            match a.to_payload() {
+                Some(AddressPayload::ContractIdHash(h)) => h.to_array(),
+                _ => panic!("not a contract"),
+            }
+        }
+
+        /// A vault holding 1,300,000 tokens against 130,000 shares, and a bounty on it that
+        /// checks the proven snapshot against it within `tolerance` basis points.
+        fn live<'a>(tolerance: u32) -> (Ctx<'a>, BytesN<32>) {
+            let env = Env::default();
+            env.mock_all_auths();
+            env.ledger().set_sequence_number(LEDGER);
+            let sac = env.register_stellar_asset_contract_v2(Address::generate(&env));
+            let admin = StellarAssetClient::new(&env, &sac.address());
+            let vault = env.register(VAULT_WASM, (sac.address(), Address::generate(&env)));
+            let user = Address::generate(&env);
+            admin.mint(&user, &130_000);
+            vault::VaultClient::new(&env, &vault).deposit(&user, &130_000);
+            admin.mint(&vault, &1_170_000);
+            let owner = Address::generate(&env);
+            admin.mint(&owner, &1_000);
+            let verifier = env.register(MockVerifier, ());
+            let id = env.register(Bounty, (verifier, 100u32, BytesN::from_array(&env, &IMAGE)));
+            let bounty = BountyClient::new(&env, &id);
+            let b = |x: [u8; 32]| BytesN::from_array(&env, &x);
+            bounty.create_bounty(&owner, &sac.address(), &600, &b(id_of(&vault)), &b(CODE), &1, &b(id_of(&sac.address())), &b(IMAGE), &b([5; 32]), &false, &1_000, &tolerance);
+            let token = TokenClient::new(&env, &sac.address());
+            add_trustline(&env, &token);
+            let live_code: BytesN<32> = env.crypto().sha256(&Bytes::from_slice(&env, VAULT_WASM)).into();
+            (Ctx { bounty, token, env }, live_code)
+        }
+
+        fn proof(c: &Ctx) -> PublicResult {
+            let b = c.bounty.get_bounty(&0);
+            PublicResult {
+                target_contract: b.target_contract.to_array(),
+                token_contract: b.rule_token.to_array(),
+                ..good(&c.env)
+            }
+        }
+
+        #[test]
+        fn a_snapshot_that_matches_the_live_target_pays() {
+            let (c, _) = live(1_000);
+            assert!(try_claim(&c, &proof(&c)));
+            assert_eq!(c.token.balance(&hunter(&c.env)), 600);
+        }
+
+        #[test]
+        fn invented_holdings_are_rejected() {
+            let (c, _) = live(1_000);
+            for assets in [0u128, 1_000_000, 1_500_000, 13_000_000] {
+                let r = PublicResult { anchor_assets: assets, ..proof(&c) };
+                assert!(!try_claim(&c, &r), "assets {assets}");
+            }
+            assert_eq!(c.bounty.get_bounty(&0).status, Status::Open);
+        }
+
+        #[test]
+        fn an_invented_share_supply_is_rejected() {
+            let (c, _) = live(1_000);
+            for shares in [0u128, 100_000, 160_000, 1_300_000] {
+                let r = PublicResult { anchor_shares: shares, ..proof(&c) };
+                assert!(!try_claim(&c, &r), "shares {shares}");
+            }
+        }
+
+        #[test]
+        fn a_little_drift_since_the_snapshot_is_tolerated() {
+            let (c, _) = live(1_000);
+            // 5% off on both facts is inside the 10% the bounty allows.
+            let r = PublicResult { anchor_assets: 1_365_000, anchor_shares: 123_500, ..proof(&c) };
+            assert!(try_claim(&c, &r));
+        }
+
+        #[test]
+        fn a_tighter_tolerance_rejects_the_same_drift() {
+            let (c, _) = live(100);
+            let r = PublicResult { anchor_assets: 1_365_000, ..proof(&c) };
+            assert!(!try_claim(&c, &r));
+            assert!(try_claim(&c, &proof(&c)));
+        }
+
+        #[test]
+        fn the_owner_can_switch_the_live_checks_off() {
+            let (c, _) = live(NO_LIVE_CHECKS);
+            let r = PublicResult { anchor_assets: 5, anchor_shares: 9, ..proof(&c) };
+            assert!(try_claim(&c, &r));
+        }
+
+        #[test]
+        #[should_panic(expected = "bad tolerance")]
+        fn a_tolerance_above_100_percent_is_rejected() {
+            live(10_001);
+        }
+
+        #[test]
+        fn a_fix_counts_only_if_the_target_runs_the_fixed_code() {
+            let (c, live_code) = live(1_000);
+            assert!(try_claim(&c, &proof(&c)));
+            c.env.ledger().set_sequence_number(LEDGER + 50);
+            let fix = PublicResult { ledger_seq: LEDGER + 40, broken: false, reason: 0, ..proof(&c) };
+            // Proven on some other code than the one the target runs now: refused.
+            let claimed_other = PublicResult { target_wasm_hash: [0x66; 32], ..fix };
+            assert!(!try_fix(&c, &claimed_other));
+            assert!(c.bounty.get_fix(&0).is_none());
+            // Proven on the code that is live: accepted.
+            let on_live = PublicResult { target_wasm_hash: live_code.to_array(), ..fix };
+            assert!(try_fix(&c, &on_live));
+            assert_eq!(c.bounty.get_fix(&0).unwrap().fixed_wasm_hash, live_code);
+        }
+
+        #[test]
+        fn a_fix_proof_on_an_invented_snapshot_is_rejected() {
+            let (c, live_code) = live(1_000);
+            assert!(try_claim(&c, &proof(&c)));
+            c.env.ledger().set_sequence_number(LEDGER + 50);
+            let fix = PublicResult { ledger_seq: LEDGER + 40, broken: false, reason: 0, target_wasm_hash: live_code.to_array(), anchor_assets: 10, ..proof(&c) };
+            assert!(!try_fix(&c, &fix));
+        }
     }
 }

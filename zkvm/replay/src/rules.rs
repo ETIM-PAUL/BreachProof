@@ -118,13 +118,15 @@ fn vault_assets(side: &Side, spec: &RuleSpec) -> Result<i128, String> {
     )));
     for cd in side.contract_data(&spec.token) {
         if cd.key == want {
-            if let ScVal::Map(Some(m)) = &cd.val {
-                return m
+            return match &cd.val {
+                ScVal::Map(Some(m)) => m
                     .iter()
                     .find(|e| e.key == sym("amount"))
                     .and_then(|e| as_i128(&e.val))
-                    .ok_or_else(|| "balance entry has no amount".into());
-            }
+                    .ok_or_else(|| "balance entry has no amount".into()),
+                // A token contract that stores the balance as a plain number.
+                other => as_i128(other).ok_or_else(|| "balance entry is not a number".into()),
+            };
         }
     }
     Ok(0)
@@ -243,6 +245,14 @@ pub fn no_locked_funds(spec: &RuleSpec, ctx: &Context) -> Result<Verdict, String
         Ok(total_shares(side, &spec.target)? == 0 && vault_assets(side, spec)? > 0)
     };
     Ok(if !orphaned(ctx.before)? && orphaned(ctx.after)? { Verdict::Broken(BrokenReason::FundsLocked) } else { Verdict::Holds })
+}
+
+/// The two facts the contract re-checks against the target's live state: what the target
+/// holds of the rule token, and its total shares (zero if it has none). Read from the snapshot.
+pub fn anchors(spec: &RuleSpec, side: &Side) -> Result<(u128, u128), String> {
+    let assets = u128::try_from(vault_assets(side, spec)?.max(0)).map_err(|_| "negative balance")?;
+    let shares = u128::try_from(total_shares(side, &spec.target)?.max(0)).map_err(|_| "negative shares")?;
+    Ok((assets, shares))
 }
 
 /// How much the exploit drained, and what it was measured against.

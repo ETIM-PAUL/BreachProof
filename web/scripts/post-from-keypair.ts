@@ -25,6 +25,7 @@ const posted = await postBounty(
     reportKey: "683e386721661915c615d4042a63d4f348d50db841fa51c76da421590a0b464e",
     pauseOnClaim: true,
     patchWindow: 241_920,
+    anchorToleranceBps: 1000,
   },
   (s) => console.log(" ", s),
 );

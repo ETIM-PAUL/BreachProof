@@ -60,7 +60,7 @@ stellar contract fetch --id $VAULT --network $NET --out-file "$W/vault.wasm" 2>/
 WASM=$(shasum -a 256 "$W/vault.wasm" | cut -d' ' -f1)
 ID=$(inv --source "$OWNER" -- create_bounty --owner "$OWNER" --reward_token $XLM --reward 200000000 \
   --target_contract "$(hex32 $VAULT)" --target_wasm_hash "$WASM" --rule_id 1 --rule_token "$(hex32 $TOKEN)" \
-  --image_id "$IMAGE" --report_key "$KEY" --pause_on_claim true --patch_window 17280 | tail -1 | tr -d '"')
+  --image_id "$IMAGE" --report_key "$KEY" --pause_on_claim true --patch_window 17280 --anchor_tolerance_bps 1000 | tail -1 | tr -d '"')
 echo "bounty id $ID"
 
 step "6. hunter claims"

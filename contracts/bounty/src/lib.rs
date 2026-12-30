@@ -4,7 +4,7 @@
 #![no_std]
 use public_result::PublicResult;
 use soroban_sdk::{
-    address_payload::AddressPayload, contract, contractclient, contractimpl, contracttype, token, Address, Bytes, BytesN, Env, Symbol, Vec,
+    address_payload::AddressPayload, Executable, contract, contractclient, contractimpl, contracttype, token, Address, Bytes, BytesN, Env, Symbol, Vec,
 };
 
 /// A decoded public result (see the `public-result` crate for the byte layout).
@@ -25,6 +25,8 @@ pub struct ResultView {
     pub report_hash: BytesN<32>,
     pub damage: u128,
     pub damage_reference: u128,
+    pub anchor_assets: u128,
+    pub anchor_shares: u128,
 }
 
 /// Parse the guest's journal. Panics on any malformed journal.
@@ -49,6 +51,8 @@ pub fn decode(env: &Env, journal: &Bytes) -> ResultView {
         report_hash: b(r.report_hash),
         damage: r.damage,
         damage_reference: r.damage_reference,
+        anchor_assets: r.anchor_assets,
+        anchor_shares: r.anchor_shares,
     }
 }
 
@@ -90,10 +94,17 @@ pub struct BountyData {
     pub pause_on_claim: bool,
     /// Ledgers the protocol has to patch after a claim pays, before the hunter may publish.
     pub patch_window: u32,
+    /// How far the proven snapshot's holdings and share supply may differ from the target's
+    /// live ones at claim time, in basis points. This is what ties a snapshot to the real
+    /// chain. `NO_LIVE_CHECKS` (10,000) turns all live checks off.
+    pub anchor_tolerance_bps: u32,
     /// Ledger the bounty was posted in.
     pub created_at: u32,
     pub status: Status,
 }
+
+/// An `anchor_tolerance_bps` of this value switches off every live check against the target.
+pub const NO_LIVE_CHECKS: u32 = 10_000;
 
 /// The call this vault makes on the RISC Zero Groth16 verifier. It traps if
 /// the proof is not valid for `image_id` and the sha256 digest of the journal.
@@ -122,6 +133,12 @@ pub fn damage_bps(damage: u128, reference: u128) -> u32 {
         None => damage / (reference / 10_000).max(1),
     };
     bps.min(10_000) as u32
+}
+
+/// Whether two figures are within `tolerance_bps` of each other, measured against the larger.
+pub fn within(a: u128, b: u128, tolerance_bps: u32) -> bool {
+    let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+    damage_bps(hi - lo, hi) <= tolerance_bps
 }
 
 /// Share of the reward, in percent, for a drain of `bps`.
@@ -209,6 +226,25 @@ enum Key {
     Seen(BytesN<32>, BytesN<32>, u32, u32),
 }
 
+/// Compare the facts the proof committed about the snapshot with the target's live state.
+/// A hunter can invent a snapshot, but not one that matches the chain on what the target
+/// holds and how many shares it has, so the exploit has to work on the real share price.
+fn check_live(env: &Env, b: &BountyData, r: &ResultView) {
+    if b.anchor_tolerance_bps >= NO_LIVE_CHECKS {
+        return;
+    }
+    let target = Address::from_payload(env, AddressPayload::ContractIdHash(b.target_contract.clone()));
+    let token = Address::from_payload(env, AddressPayload::ContractIdHash(b.rule_token.clone()));
+    let assets = token::Client::new(env, &token).balance(&target).max(0) as u128;
+    assert!(within(assets, r.anchor_assets, b.anchor_tolerance_bps), "snapshot holdings differ from the live target");
+    // A target without shares has no `total_shares`; it counts as zero, as in the snapshot.
+    let shares = match env.try_invoke_contract::<i128, soroban_sdk::Error>(&target, &Symbol::new(env, "total_shares"), soroban_sdk::vec![env]) {
+        Ok(Ok(v)) => v.max(0) as u128,
+        _ => 0,
+    };
+    assert!(within(shares, r.anchor_shares, b.anchor_tolerance_bps), "snapshot share supply differs from the live target");
+}
+
 fn bump(env: &Env, key: &Key) {
     let max = env.storage().max_ttl();
     env.storage().persistent().extend_ttl(key, max / 2, max);
@@ -245,11 +281,13 @@ impl Bounty {
         report_key: BytesN<32>,
         pause_on_claim: bool,
         patch_window: u32,
+        anchor_tolerance_bps: u32,
     ) -> u32 {
         owner.require_auth();
         assert!(reward > 0, "reward must be positive");
         assert!((1..=5).contains(&rule_id), "unknown rule");
         assert!((1..=MAX_PATCH_WINDOW).contains(&patch_window), "bad patch window");
+        assert!(anchor_tolerance_bps <= NO_LIVE_CHECKS, "bad tolerance");
         let official: BytesN<32> = env.storage().instance().get(&Key::Image).unwrap();
         assert!(image_id == official, "not the official prover program");
 
@@ -272,6 +310,7 @@ impl Bounty {
                 report_key,
                 pause_on_claim,
                 patch_window,
+                anchor_tolerance_bps,
                 created_at: env.ledger().sequence(),
                 status: Status::Open,
             },
@@ -307,6 +346,9 @@ impl Bounty {
         // original hunter.
         let seen = Key::Seen(r.target_contract.clone(), r.target_wasm_hash.clone(), r.rule_id, r.reason);
         assert!(!env.storage().persistent().has(&seen), "this break is already claimed on this code");
+
+        // The snapshot has to describe the real target, not an invented one.
+        check_live(&env, &b, &r);
 
         // The journal digest is what the zkVM program committed to.
         let digest: BytesN<32> = env.crypto().sha256(&journal).into();
@@ -414,6 +456,17 @@ impl Bounty {
         let max_age: u32 = env.storage().instance().get(&Key::MaxAge).unwrap_or(0);
         assert!(r.ledger_seq <= now, "snapshot is from the future");
         assert!(now - r.ledger_seq <= max_age, "snapshot too old");
+
+        // The fix only counts if the target really runs the fixed code now, and the
+        // snapshot it was proven on matches the live target.
+        if b.anchor_tolerance_bps < NO_LIVE_CHECKS {
+            let target = Address::from_payload(&env, AddressPayload::ContractIdHash(b.target_contract.clone()));
+            match target.executable() {
+                Some(Executable::Wasm(live)) => assert!(live == r.target_wasm_hash, "the target is not running the fixed code"),
+                _ => panic!("the target is not a wasm contract"),
+            }
+        }
+        check_live(&env, &b, &r);
 
         let digest: BytesN<32> = env.crypto().sha256(&journal).into();
         let verifier: Address = env.storage().instance().get(&Key::Verifier).unwrap();
