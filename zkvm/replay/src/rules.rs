@@ -255,14 +255,80 @@ pub fn anchors(spec: &RuleSpec, side: &Side) -> Result<(u128, u128), String> {
     Ok((assets, shares))
 }
 
-/// How much the exploit drained, and what it was measured against.
-/// Returns `(damage, reference)`: tokens that left the target, and the target's
-/// holdings before the calls. Damage is zero if the vault ended with as much as it started with.
+/// How much damage a broken rule did, and the measure it is a share of: `(damage, reference)`.
+/// The bounty pays by `damage / reference`, so each rule measures what its own break puts at risk.
+///
+/// | rule | damage | measured against |
+/// |---|---|---|
+/// | solvency | tokens that left the target | what the target held before |
+/// | supply conservation | tokens created or destroyed off the books | the supply before |
+/// | fixed admin | everything the new admin now controls | the same (a takeover is total) |
+/// | no transfer without auth | tokens lost by holders who did not sign | what those holders held |
+/// | no locked funds | tokens left with no one able to claim them | what the target held |
 pub fn damage(spec: &RuleSpec, ctx: &Context) -> Result<(u128, u128), String> {
+    match spec.id {
+        RuleId::Solvency => drained(spec, ctx),
+        RuleId::SupplyConservation => supply_damage(spec, ctx),
+        RuleId::FixedAdmin => admin_takeover_damage(spec, ctx),
+        RuleId::NoTransferWithoutAuth => unauthorized_loss(spec, ctx),
+        RuleId::NoLockedFunds => locked_damage(spec, ctx),
+    }
+}
+
+fn unsigned(n: i128) -> Result<u128, String> {
+    u128::try_from(n.max(0)).map_err(|_| "negative amount".into())
+}
+
+/// Tokens that left the target, against what it held before.
+fn drained(spec: &RuleSpec, ctx: &Context) -> Result<(u128, u128), String> {
     let (before, after) = (vault_assets(ctx.before, spec)?, vault_assets(ctx.after, spec)?);
-    let reference = u128::try_from(before.max(0)).map_err(|_| "negative balance")?;
-    let drained = u128::try_from((before - after).max(0)).map_err(|_| "negative drain")?;
-    Ok((drained, reference))
+    Ok((unsigned(before.checked_sub(after).ok_or("overflow")?)?, unsigned(before)?))
+}
+
+/// Tokens made or destroyed that the recorded supply does not explain.
+fn supply_damage(spec: &RuleSpec, ctx: &Context) -> Result<(u128, u128), String> {
+    let supply = |side: &Side| -> Result<i128, String> {
+        Ok(instance_value(side, &spec.target, "TotalSupply")?.as_ref().and_then(as_i128).unwrap_or(0))
+    };
+    let sum = |side: &Side| balances(side, &spec.target).values().try_fold(0i128, |a, b| a.checked_add(*b)).ok_or("overflow");
+    let balance_change = sum(ctx.after)?.checked_sub(sum(ctx.before)?).ok_or("overflow")?;
+    let supply_change = supply(ctx.after)?.checked_sub(supply(ctx.before)?).ok_or("overflow")?;
+    let off_the_books = balance_change.checked_sub(supply_change).ok_or("overflow")?.unsigned_abs();
+    let reference = match unsigned(supply(ctx.before)?)? {
+        0 => unsigned(sum(ctx.before)?)?,
+        s => s,
+    };
+    Ok((off_the_books, reference))
+}
+
+/// A new admin controls everything the target holds (or, for a token, everything in circulation).
+fn admin_takeover_damage(spec: &RuleSpec, ctx: &Context) -> Result<(u128, u128), String> {
+    let held = unsigned(vault_assets(ctx.before, spec)?)?;
+    let supply = unsigned(instance_value(ctx.before, &spec.target, "TotalSupply")?.as_ref().and_then(as_i128).unwrap_or(0))?;
+    let at_risk = held.max(supply);
+    Ok((at_risk, at_risk))
+}
+
+/// Tokens lost by holders who did not sign, against what those holders held.
+fn unauthorized_loss(spec: &RuleSpec, ctx: &Context) -> Result<(u128, u128), String> {
+    let (before, after) = (balances(ctx.before, &spec.token), balances(ctx.after, &spec.token));
+    let target = ScAddress::Contract(ContractId(Hash(spec.target)));
+    let (mut lost, mut held) = (0u128, 0u128);
+    for (holder, b) in &before {
+        if *holder == target || ctx.signers.contains(holder) {
+            continue;
+        }
+        held = held.checked_add(unsigned(*b)?).ok_or("overflow")?;
+        let a = after.get(holder).copied().unwrap_or(0);
+        lost = lost.checked_add(unsigned(b.checked_sub(a).ok_or("overflow")?)?).ok_or("overflow")?;
+    }
+    Ok((lost, held))
+}
+
+/// Tokens the calls left with no one able to claim them.
+fn locked_damage(spec: &RuleSpec, ctx: &Context) -> Result<(u128, u128), String> {
+    let (before, after) = (unsigned(vault_assets(ctx.before, spec)?)?, unsigned(vault_assets(ctx.after, spec)?)?);
+    Ok((after, before.max(after)))
 }
 
 #[cfg(test)]
@@ -377,5 +443,49 @@ mod tests {
         let t = |shares: i128, assets: i128| side(vec![instance(TARGET, vec![("TotalShares", i128v(shares))]), sac_balance(TOKEN, ScAddress::Contract(ContractId(Hash(TARGET))), assets)]);
         assert_eq!(run(RuleId::NoLockedFunds, t(100, 1000), t(0, 0), &[]), Verdict::Holds);
         assert_eq!(run(RuleId::NoLockedFunds, t(100, 1000), t(150, 1500), &[]), Verdict::Holds);
+    }
+
+    fn dmg(id: RuleId, before: Side, after: Side, signers: &[ScAddress]) -> (u128, u128) {
+        let signers: BTreeSet<ScAddress> = signers.iter().cloned().collect();
+        damage(&spec(id), &Context { before: &before, after: &after, signers: &signers }).unwrap()
+    }
+
+    #[test]
+    fn an_unbacked_mint_is_measured_against_the_supply() {
+        let t = |supply, a, b| side(vec![instance(TARGET, vec![("TotalSupply", i128v(supply))]), balance(TARGET, user(1), a), balance(TARGET, user(2), b)]);
+        // 500 tokens appear while the supply stays at 1,000: half the supply.
+        assert_eq!(dmg(RuleId::SupplyConservation, t(1000, 600, 400), t(1000, 600, 900), &[]), (500, 1000));
+        // Supply grew by 100 but balances grew by 600: 500 are off the books.
+        assert_eq!(dmg(RuleId::SupplyConservation, t(1000, 600, 400), t(1100, 600, 1000), &[]), (500, 1000));
+    }
+
+    #[test]
+    fn an_admin_takeover_puts_everything_at_risk() {
+        let t = |admin: ScAddress| side(vec![instance(TARGET, vec![("Admin", ScVal::Address(admin)), ("TotalSupply", i128v(4_000))])]);
+        assert_eq!(dmg(RuleId::FixedAdmin, t(user(1)), t(user(7)), &[]), (4_000, 4_000));
+        // A target that holds tokens: those are what the new admin controls.
+        let held = |admin: ScAddress| side(vec![instance(TARGET, vec![("Admin", ScVal::Address(admin))]), sac_balance(TOKEN, ScAddress::Contract(ContractId(Hash(TARGET))), 900)]);
+        assert_eq!(dmg(RuleId::FixedAdmin, held(user(1)), held(user(7)), &[]), (900, 900));
+    }
+
+    #[test]
+    fn an_unauthorized_transfer_is_the_share_of_unsigned_holdings_taken() {
+        let t = |a, b, c| side(vec![balance(TOKEN, user(1), a), balance(TOKEN, user(2), b), balance(TOKEN, user(3), c)]);
+        // user 1 and 3 did not sign; user 1 lost 300 of the 1,000 the two unsigned holders had.
+        assert_eq!(dmg(RuleId::NoTransferWithoutAuth, t(500, 0, 500), t(200, 300, 500), &[user(2)]), (300, 1000));
+        // The signer's own spending is not damage.
+        assert_eq!(dmg(RuleId::NoTransferWithoutAuth, t(500, 0, 500), t(0, 500, 500), &[user(1)]), (0, 500));
+    }
+
+    #[test]
+    fn locked_funds_are_the_tokens_nobody_can_claim() {
+        let t = |shares: i128, assets: i128| side(vec![instance(TARGET, vec![("TotalShares", i128v(shares))]), sac_balance(TOKEN, ScAddress::Contract(ContractId(Hash(TARGET))), assets)]);
+        assert_eq!(dmg(RuleId::NoLockedFunds, t(100, 1000), t(0, 1000), &[]), (1000, 1000));
+    }
+
+    #[test]
+    fn plain_number_balances_count_as_the_vaults_holdings_too() {
+        let s = side(vec![instance(TARGET, vec![("TotalShares", i128v(10))]), balance(TOKEN, ScAddress::Contract(ContractId(Hash(TARGET))), 777)]);
+        assert_eq!(anchors(&spec(RuleId::Solvency), &s).unwrap(), (777, 10));
     }
 }
