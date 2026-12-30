@@ -1,5 +1,5 @@
 [workspace]
-members = ["contracts/hello", "contracts/vault", "zkvm/host",
+members = ["contracts/hello", "contracts/vault", "contracts/token", "zkvm/host",
     "zkvm/cli", "zkvm/methods", "zkvm/replay", "crates/snapshot", "crates/public-result", "crates/report", "contracts/bounty"]
 resolver = "3"
 
