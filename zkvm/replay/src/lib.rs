@@ -7,7 +7,7 @@ use soroban_env_host::budget::Budget;
 use soroban_env_host::e2e_invoke::{invoke_host_function_in_recording_mode, RecordingInvocationAuthMode, RecordingInvocationAuthParams};
 use soroban_env_host::storage::{EntryWithLiveUntil, SnapshotSource};
 use soroban_env_host::xdr::{
-    AccountId, HostFunction, LedgerEntry, LedgerEntryData, LedgerEntryExt, LedgerKey,
+    AccountId, HostFunction, LedgerEntry, LedgerEntryData, LedgerEntryExt, LedgerKey, LedgerKeyContractCode,
     Limits, ReadXdr, SorobanCredentials, WriteXdr,
 };
 use soroban_env_host::{HostError, LedgerInfo};
@@ -150,6 +150,33 @@ fn target_wasm_hash(snap: &Snapshot, target: &[u8; 32]) -> Result<[u8; 32], Stri
     Err("target contract instance not in snapshot".into())
 }
 
+/// Every contract-code entry must hold the bytes its hash names, filed under its own key,
+/// and the target's code must be in the snapshot. The journal commits the target's code hash,
+/// so without this a forged snapshot could run different code under the real hash.
+fn check_code(snap: &Snapshot, target_wasm_hash: &[u8; 32]) -> Result<(), String> {
+    let mut target_code_present = false;
+    for e in &snap.entries {
+        let LedgerEntryData::ContractCode(cc) = LedgerEntryData::from_xdr(&e.data, Limits::none()).map_err(|e| format!("bad entry data: {e}"))? else {
+            continue;
+        };
+        let digest: [u8; 32] = Sha256::digest(cc.code.as_slice()).into();
+        if digest != cc.hash.0 {
+            return Err("contract code does not match its hash".into());
+        }
+        let key = LedgerKey::ContractCode(LedgerKeyContractCode { hash: cc.hash.clone() })
+            .to_xdr(Limits::none())
+            .map_err(|e| e.to_string())?;
+        if key != e.key {
+            return Err("contract code is filed under a different key than its hash".into());
+        }
+        target_code_present |= cc.hash.0 == *target_wasm_hash;
+    }
+    if !target_code_present {
+        return Err("target code is not in the snapshot".into());
+    }
+    Ok(())
+}
+
 impl ReplayOutput {
     /// The journal the guest commits.
     pub fn public(&self) -> public_result::PublicResult {
@@ -189,6 +216,7 @@ pub fn replay(input: &ReplayInput) -> Result<ReplayOutput, String> {
     }
     let hunter = single_source(&input.calls)?;
     let target_wasm_hash = target_wasm_hash(snap, &input.rule.target)?;
+    check_code(snap, &target_wasm_hash)?;
     let state = Rc::new(State::default());
     let mut before: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
     for e in &snap.entries {

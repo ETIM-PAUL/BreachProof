@@ -196,3 +196,41 @@ fn calls_signed_by_two_different_accounts_are_refused() {
     assert!(replay(&i).unwrap_err().contains("one source account"));
     assert_eq!(one.len(), 1);
 }
+
+#[test]
+fn different_code_under_the_real_hash_is_refused() {
+    // The forger keeps the real code hash (so the journal would still name the real code)
+    // but swaps in the patched bytes.
+    use stellar_xdr::WriteXdr;
+    let mut i = input(MISSING_AUTH);
+    for e in &mut i.snapshot.entries {
+        if let LedgerEntryData::ContractCode(mut c) = LedgerEntryData::from_xdr(&e.data, Limits::none()).unwrap() {
+            c.code = PATCHED.to_vec().try_into().unwrap();
+            e.data = LedgerEntryData::ContractCode(c).to_xdr(Limits::none()).unwrap();
+        }
+    }
+    i.expected_snapshot_hash = i.snapshot.hash();
+    assert!(replay(&i).unwrap_err().contains("does not match its hash"));
+}
+
+#[test]
+fn code_filed_under_another_hash_is_refused() {
+    use stellar_xdr::{Hash, LedgerKey, LedgerKeyContractCode, WriteXdr};
+    let mut i = input(MISSING_AUTH);
+    for e in &mut i.snapshot.entries {
+        if let LedgerEntryData::ContractCode(_) = LedgerEntryData::from_xdr(&e.data, Limits::none()).unwrap() {
+            e.key = LedgerKey::ContractCode(LedgerKeyContractCode { hash: Hash([7; 32]) }).to_xdr(Limits::none()).unwrap();
+        }
+    }
+    i.expected_snapshot_hash = i.snapshot.hash();
+    assert!(replay(&i).unwrap_err().contains("different key"));
+}
+
+#[test]
+fn a_snapshot_without_the_target_code_is_refused() {
+    // Without the code every call would fail, which would look like a target that refuses the exploit.
+    let mut i = input(MISSING_AUTH);
+    i.snapshot.entries.retain(|e| !matches!(LedgerEntryData::from_xdr(&e.data, Limits::none()), Ok(LedgerEntryData::ContractCode(_))));
+    i.expected_snapshot_hash = i.snapshot.hash();
+    assert!(replay(&i).unwrap_err().contains("target code is not in the snapshot"));
+}
