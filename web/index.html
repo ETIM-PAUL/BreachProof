@@ -19,6 +19,8 @@
         <a role="tab" href="#post" data-tab="post">Post</a>
         <a role="tab" href="#track" data-tab="track">Track a claim</a>
         <a role="tab" href="#hunters" data-tab="hunters">Hunters</a>
+        <a role="tab" href="#submit" data-tab="submit">Submit proof</a>
+        <a role="tab" href="#reports" data-tab="reports">Read a report</a>
       </nav>
       <div class="wallet">
         <span id="net">Testnet</span>
@@ -209,6 +211,55 @@
           <button type="submit">Look up</button>
         </form>
         <div id="hunterout"></div>
+      </div>
+
+      <div class="view page" data-view="submit" role="tabpanel" hidden>
+        <h1 class="page-title">Submit a proof</h1>
+        <p class="muted">Made a proof with <code>breachproof prove</code>? Drop its <code>receipt.json</code> here. An exploit proof claims the reward; a proof that the rule now holds verifies the fix. Anyone can submit; the reward goes to the hunter inside the proof.</p>
+        <form id="proofform" autocomplete="off">
+          <div class="grid">
+            <label>Bounty
+              <input id="proofid" inputmode="numeric" value="0" />
+            </label>
+            <label>Receipt file <small>(receipt.json from the prover)</small>
+              <input id="receipt" type="file" accept=".json,application/json" />
+            </label>
+          </div>
+          <label>Your encrypted report <small>(optional: checks it is the one the proof commits to; nothing is uploaded)</small>
+            <input id="proofreport" type="file" />
+          </label>
+          <div id="proofinfo" class="facts" hidden></div>
+          <div class="actions">
+            <span></span>
+            <button type="submit" id="proofsend" disabled>Submit proof</button>
+          </div>
+        </form>
+        <p id="proofmsg" class="msg" role="status"></p>
+      </div>
+
+      <div class="view page" data-view="reports" role="tabpanel" hidden>
+        <h1 class="page-title">Read a report</h1>
+        <p class="muted">For the protocol. Pick the bounty, drop the encrypted report the hunter sent you and paste your report secret key. Decryption happens in this page; the key and the report are never sent anywhere.</p>
+        <form id="reportform" autocomplete="off">
+          <div class="grid">
+            <label>Bounty
+              <input id="reportid" inputmode="numeric" value="0" />
+            </label>
+            <label>Encrypted report <small>(report.enc)</small>
+              <input id="reportfile" type="file" />
+            </label>
+          </div>
+          <label>Report secret key <small>(64 hex characters; the one made by <code>breachproof report keygen</code>)</small>
+            <input class="mono" id="reportsecret" type="password" placeholder="64 hex characters" spellcheck="false" autocomplete="off" />
+          </label>
+          <div class="actions">
+            <span></span>
+            <button type="submit" id="reportgo">Check and decrypt</button>
+          </div>
+        </form>
+        <p id="reportmsg" class="msg" role="status"></p>
+        <div id="reportfacts" class="facts" hidden></div>
+        <pre id="reporttext" class="report" hidden></pre>
       </div>
     </main>
     <footer>

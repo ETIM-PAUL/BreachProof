@@ -7,9 +7,14 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "check": "tsc --noEmit",
-    "test:chain": "node --experimental-strip-types scripts/post-from-keypair.ts"
+    "test:chain": "node --experimental-strip-types scripts/post-from-keypair.ts",
+    "test:report": "node --experimental-strip-types scripts/test-report.ts",
+    "test:submit": "node --experimental-strip-types scripts/test-submit.ts"
   },
   "dependencies": {
+    "@noble/ciphers": "^2.5.0",
+    "@noble/curves": "^2.5.2",
+    "@noble/hashes": "^2.5.1",
     "@stellar/freighter-api": "^6.0.2",
     "@stellar/stellar-sdk": "^17.5.0"
   },

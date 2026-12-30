@@ -100,13 +100,10 @@ export interface Posted {
 }
 
 /** Simulate, sign, send and wait. `onStatus` reports progress to the UI. */
-export async function postBounty(signer: Signer, b: NewBounty, onStatus: (s: string) => void = () => {}): Promise<Posted> {
+async function sendOp(signer: Signer, op: xdr.Operation, onStatus: (s: string) => void, fee = "100000"): Promise<{ hash: string; returnValue?: xdr.ScVal }> {
   onStatus("Preparing transaction…");
   const account = await server.getAccount(signer.address);
-  const raw = new TransactionBuilder(account, { fee: "100000", networkPassphrase: NETWORK_PASSPHRASE })
-    .addOperation(createBountyOp(signer.address, b))
-    .setTimeout(120)
-    .build();
+  const raw = new TransactionBuilder(account, { fee, networkPassphrase: NETWORK_PASSPHRASE }).addOperation(op).setTimeout(120).build();
   const prepared = await server.prepareTransaction(raw); // simulates, adds footprint, resources and auth
   onStatus("Waiting for your signature…");
   const signed = TransactionBuilder.fromXDR(await signer.sign(prepared.toXDR()), NETWORK_PASSPHRASE);
@@ -119,7 +116,28 @@ export async function postBounty(signer: Signer, b: NewBounty, onStatus: (s: str
     r = await server.getTransaction(sent.hash);
   }
   if (r.status !== rpc.Api.GetTransactionStatus.SUCCESS) throw new Error(`transaction failed (${r.status})`);
-  return { hash: sent.hash, bountyId: Number(scValToNative(r.returnValue!)) };
+  return { hash: sent.hash, returnValue: r.returnValue };
+}
+
+export async function postBounty(signer: Signer, b: NewBounty, onStatus: (s: string) => void = () => {}): Promise<Posted> {
+  const r = await sendOp(signer, createBountyOp(signer.address, b), onStatus);
+  return { hash: r.hash, bountyId: Number(scValToNative(r.returnValue!)) };
+}
+
+/** `claim` (an exploit proof) or `verify_fix` (a proof that the rule now holds). */
+export function proofOp(kind: "claim" | "fix", id: number, seal: Uint8Array, journal: Uint8Array, contract = BOUNTY_CONTRACT): xdr.Operation {
+  return new Contract(contract).call(
+    kind === "claim" ? "claim" : "verify_fix",
+    nativeToScVal(id, { type: "u32" }),
+    xdr.ScVal.scvBytes(seal as never),
+    xdr.ScVal.scvBytes(journal as never),
+  );
+}
+
+/** Send a proof. Anyone may submit; the payout goes to the hunter inside the proof. */
+export async function submitProof(signer: Signer, kind: "claim" | "fix", id: number, seal: Uint8Array, journal: Uint8Array, onStatus: (s: string) => void = () => {}): Promise<{ hash: string; paid: bigint | null }> {
+  const r = await sendOp(signer, proofOp(kind, id, seal, journal), onStatus);
+  return { hash: r.hash, paid: kind === "claim" && r.returnValue ? BigInt(scValToNative(r.returnValue)) : null };
 }
 
 export interface BountyView {

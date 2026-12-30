@@ -186,3 +186,24 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod vector {
+    use super::*;
+    /// The same vector is decrypted by the web app (web/scripts/test-report.ts).
+    #[test]
+    fn web_vector() {
+        let kp = keypair_from_secret([7; 32]);
+        let blob = encrypt_with(&kp.public, b"withdraw() skips require_auth", [9; 32], [1; 12]);
+        assert_eq!(hex_of(&blob), include_str!("../../../web/scripts/report-vector.hex").trim(), "regenerate with: cargo test -p report print_vector -- --nocapture");
+    }
+    fn hex_of(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+    #[test]
+    #[ignore]
+    fn print_vector() {
+        let kp = keypair_from_secret([7; 32]);
+        println!("{}", hex_of(&encrypt_with(&kp.public, b"withdraw() skips require_auth", [9; 32], [1; 12])));
+    }
+}

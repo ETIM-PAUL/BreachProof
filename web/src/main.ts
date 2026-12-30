@@ -315,3 +315,138 @@ if (hunterParam) {
 }
 
 refreshList();
+
+// ---- submit a proof (hunters) ----
+import { checkAgainstBounty, parseReceipt, readJournal, type JournalFacts } from "./proof.ts";
+import { ReportError, decryptReport, publicKeyOf, reportHash } from "./report.ts";
+import { submitProof } from "./chain.ts";
+
+function msg(id: string, text: string, kind: "" | "ok" | "err" = "") {
+  const m = $(id);
+  m.textContent = text;
+  m.className = "msg " + kind;
+}
+
+function facts(el: HTMLElement, rows: [string, string, ("good" | "warn" | "")?][]) {
+  el.hidden = false;
+  el.replaceChildren(
+    ...rows.flatMap(([k, v, cls]) => {
+      const a = document.createElement("span");
+      a.className = "k";
+      a.textContent = k;
+      const b = document.createElement("span");
+      b.className = "v " + (cls ?? "");
+      b.textContent = v;
+      return [a, b];
+    }),
+  );
+}
+
+const readFile = (f: File) => f.arrayBuffer().then((b) => new Uint8Array(b));
+const stroops = (n: bigint) => (Number(n) / 1e7).toLocaleString(undefined, { maximumFractionDigits: 7 });
+
+let pending: { kind: "claim" | "fix"; id: number; seal: Uint8Array; journal: Uint8Array } | null = null;
+
+async function inspectProof() {
+  pending = null;
+  ($("proofsend") as HTMLButtonElement).disabled = true;
+  const file = input("receipt").files?.[0];
+  if (!file) return void ($("proofinfo").hidden = true);
+  try {
+    const { seal, journal } = parseReceipt(await file.text());
+    const f: JournalFacts = readJournal(journal);
+    const id = Number(input("proofid").value);
+    if (!Number.isInteger(id) || id < 0) throw new Error("the bounty number must be a whole number");
+    const all = await listBounties();
+    const b = all[id];
+    if (!b) throw new Error(`there is no bounty ${id}`);
+    const { kind, checks } = checkAgainstBounty(f, b);
+    const rows: [string, string, ("good" | "warn" | "")?][] = [
+      ["Proof says", f.broken ? "The rule is broken" : "The rule holds (a fix proof)"],
+      ["Rule", RULES[f.ruleId]?.name ?? `rule ${f.ruleId}`],
+      ["Hunter", f.hunter],
+      ["Snapshot ledger", String(f.ledger)],
+    ];
+    if (f.broken) rows.push(["Damage proven", `${f.damage} of ${f.damageReference}`]);
+    const rep = input("proofreport").files?.[0];
+    if (rep) {
+      const same = reportHash(await readFile(rep)) === f.reportHash;
+      rows.push(["Your report", same ? "Matches the hash in the proof" : "Is NOT the report this proof commits to", same ? "good" : "warn"]);
+      if (!same) checks.push({ ok: false, text: "The report file does not match the proof" });
+    }
+    for (const c of checks) rows.push([c.ok ? "OK" : "Problem", c.text, c.ok ? "good" : "warn"]);
+    facts($("proofinfo"), rows);
+    const bad = checks.filter((c) => !c.ok);
+    if (bad.length) return msg("proofmsg", "The chain would reject this. Fix the problems above first.", "err");
+    pending = { kind, id, seal, journal };
+    ($("proofsend") as HTMLButtonElement).disabled = false;
+    msg("proofmsg", kind === "claim" ? "Ready to claim the reward." : "Ready to verify the fix.");
+  } catch (e) {
+    $("proofinfo").hidden = true;
+    msg("proofmsg", (e as Error).message, "err");
+  }
+}
+
+input("receipt").addEventListener("change", inspectProof);
+input("proofreport").addEventListener("change", inspectProof);
+input("proofid").addEventListener("change", inspectProof);
+
+$<HTMLFormElement>("proofform").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  if (!pending) return;
+  if (!signer) await connect();
+  if (!signer) return msg("proofmsg", "Connect Freighter to sign the transaction.", "err");
+  const send = $("proofsend") as HTMLButtonElement;
+  send.disabled = true;
+  try {
+    const r = await submitProof(signer, pending.kind, pending.id, pending.seal, pending.journal, (s) => msg("proofmsg", s));
+    const m = $("proofmsg");
+    m.className = "msg ok";
+    m.textContent = pending.kind === "claim" ? `Paid ${r.paid === null ? "" : stroops(r.paid)}. ` : "Fix verified. ";
+    const a = document.createElement("a");
+    a.href = EXPLORER_TX + r.hash;
+    a.target = "_blank";
+    a.rel = "noreferrer";
+    a.textContent = "View transaction";
+    m.append(a);
+    pending = null;
+    void refreshList();
+  } catch (e) {
+    msg("proofmsg", `Not accepted: ${(e as Error).message}`, "err");
+    send.disabled = false;
+  }
+});
+
+// ---- read a report (protocol) ----
+$<HTMLFormElement>("reportform").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  $("reporttext").hidden = true;
+  $("reportfacts").hidden = true;
+  try {
+    const id = Number(input("reportid").value);
+    const file = input("reportfile").files?.[0];
+    if (!Number.isInteger(id) || id < 0) throw new Error("the bounty number must be a whole number");
+    if (!file) throw new Error("choose the encrypted report file");
+    const blob = await readFile(file);
+    const [b, claim] = await Promise.all([listBounties().then((l) => l[id]), getClaim(id)]);
+    if (!b) throw new Error(`there is no bounty ${id}`);
+    const secret = input("reportsecret").value.trim();
+    const rows: [string, string, ("good" | "warn" | "")?][] = [];
+    const mine = publicKeyOf(secret) === b.reportKey;
+    rows.push(["Your key", mine ? "Is the key registered on this bounty" : "Is NOT the key registered on this bounty", mine ? "good" : "warn"]);
+    if (claim) {
+      const same = reportHash(blob) === claim.reportHash;
+      rows.push(["Report hash", same ? "Matches the one recorded on-chain with the claim" : "Does NOT match the hash recorded on-chain", same ? "good" : "warn"]);
+      rows.push(["Hunter", claim.hunter]);
+    } else {
+      rows.push(["Claim", "No claim recorded yet, so there is no hash to compare with", "warn"]);
+    }
+    facts($("reportfacts"), rows);
+    const text = new TextDecoder().decode(decryptReport(secret, blob));
+    $("reporttext").textContent = text;
+    $("reporttext").hidden = false;
+    msg("reportmsg", "Decrypted in your browser.", "ok");
+  } catch (e) {
+    msg("reportmsg", e instanceof ReportError ? e.message : (e as Error).message, "err");
+  }
+});

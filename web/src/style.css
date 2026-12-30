@@ -90,8 +90,8 @@ button.ghost { background: transparent; color: var(--ink); border-color: var(--i
 button.ghost:hover:not(:disabled) { background: var(--ink); border-color: var(--ink); color: var(--on-ink); }
 #connect { padding: 7px 12px; font: 500 12px var(--mono); text-transform: uppercase; letter-spacing: .05em; }
 .actions { display: flex; justify-content: space-between; gap: 12px; }
-#status, #trackmsg { margin: 0; min-height: 1.4em; font-size: 14px; color: var(--ink-2); overflow-wrap: anywhere; }
-#status.ok, #trackmsg.ok { color: var(--ok); } #status.err, #trackmsg.err { color: var(--signal); }
+#status, #trackmsg, .msg { margin: 0; min-height: 1.4em; font-size: 14px; color: var(--ink-2); overflow-wrap: anywhere; }
+#status.ok, #trackmsg.ok, .msg.ok { color: var(--ok); } #status.err, #trackmsg.err, .msg.err { color: var(--signal); }
 
 .list { display: grid; border-top: 2px solid var(--ink); }
 .card { padding: 18px 0; border-bottom: 1px solid var(--rule); display: grid; gap: 6px; }
@@ -178,3 +178,11 @@ footer { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wr
 }
 
 .timeline li a.txlink { font: 500 12px var(--mono); margin-top: 2px; width: fit-content; }
+
+.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 20px; border-top: 2px solid var(--ink); padding: 12px 0; font-size: 14px; }
+.facts[hidden], .report[hidden] { display: none; }
+.facts dt, .facts span.k { color: var(--ink-2); }
+.facts span.v { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.facts span.v.warn { color: var(--signal); font-weight: 700; }
+.facts span.v.good { color: var(--ok); }
+.report { white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--rule); background: var(--surface); padding: 16px; font: 400 13px/1.5 var(--mono); margin: 0; }
