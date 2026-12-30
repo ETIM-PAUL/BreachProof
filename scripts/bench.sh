@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
 # Benchmarks that need no proving: cycles for each demo exploit (zkVM executor) and
 # the fee breakdown of a claim transaction on testnet.
-# Usage: scripts/bench.sh <snapshot.json> [claim-tx-hash]
+# Usage: scripts/bench.sh [vault-snapshot.json] [claim-tx-hash]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.risc0/bin:$PATH" RISC0_SKIP_BUILD_KERNELS=1
-SNAP=${1:?snapshot.json}; TX=${2:-}
+SNAP=${1:-}; TX=${2:-}
 cargo build -q -p host --release --bin exec_exploit
-for x in exploit-missing-auth exploit-rounding normal-use; do
-  printf '%-22s ' "$x"
-  ./target/release/exec_exploit "$SNAP" "demo/$x.json" demo/rule-solvency.json | tail -1 \
+run() {
+  printf '%-22s ' "$1"
+  ./target/release/exec_exploit "$2" "$3" "$4" | tail -1 \
     | python3 -c "import json,sys;r=json.load(sys.stdin);print(f\"{r['cycles']:>10,} cycles  {r['segments']:>2} segments  {r['execute_seconds']:.2f}s  broken={r['broken']}  damage={r['damage']}/{r['damage_reference']}\")"
-done
+}
+F=fixtures
+for x in exploit-missing-auth exploit-rounding normal-use; do run "vault $x" "${SNAP:-$F/vault-snapshot.json}" $F/$x.json $F/rule-solvency.json; done
+run "token steal" $F/token-snapshot.json $F/token-steal.json $F/token-rule-no-transfer-without-auth.json
+run "token mint" $F/token-snapshot.json $F/token-mint.json $F/token-rule-supply-conservation.json
+run "token takeover" $F/token-snapshot.json $F/token-takeover.json $F/token-rule-fixed-admin.json
 [ -n "$TX" ] || exit 0
 RPC=https://soroban-testnet.stellar.org
 curl -s -X POST $RPC -H 'content-type: application/json' \
