@@ -13,6 +13,8 @@ jobs:
       # Contracts, the journal format, the replay engine with its rule tests and the
       # negative claim suite. The zkVM guest and prover are built in the container (phase 33).
       - run: cargo test -p vault --features patched
+      - run: cargo test -p demo-token
+      - run: cargo test -p demo-token --features patched
       - run: cargo test -p bounty -p vault -p public-result -p report -p snapshot -p breachproof-cli
       - run: cargo test -p replay --features callfile
       - run: cargo build -p bounty -p vault --release --target wasm32v1-none
@@ -32,4 +34,5 @@ jobs:
       - run: npx tsc --noEmit
       - run: npx tsx scripts/test-countdown.ts
       - run: npx tsx scripts/test-timeline.ts
+      - run: npx tsx scripts/test-report.ts
       - run: npx vite build
