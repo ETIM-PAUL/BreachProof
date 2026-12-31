@@ -202,7 +202,7 @@ It lists the bounties with their timelines, tracks a claim by transaction hash, 
 
 v2 adds two tabs. **Submit proof**: drop `receipt.json` and the page checks the proof against the bounty (target, rule, code, open or paid), then sends `claim` or `verify_fix`. **Read a report**: the protocol drops `report.enc` and pastes its secret key; the page checks the key and the on-chain report hash, then decrypts in the browser. Nothing is uploaded. The web app's default contract is still the `main` one (`web/src/config.ts`); scripts can point at the v2 contract with `BOUNTY=<id>`.
 
-**Tests:** `cargo test -p bounty -p vault -p public-result -p report -p snapshot -p breachproof-cli` and `cargo test -p replay --features callfile`; web: `cd web && npx tsc --noEmit && npx tsx scripts/test-timeline.ts && npm run test:report`. CI runs all of these on `v2` (workflow updated; not yet seen green on GitHub).
+**Tests:** `cargo test -p bounty -p vault -p public-result -p report -p snapshot -p breachproof-cli` and `cargo test -p replay --features callfile`; web: `cd web && npx tsc --noEmit && npx tsx scripts/test-timeline.ts && npm run test:report`. CI runs all of these on `v2`.
 
 **The full loop** (testnet keys, Docker with 12 GB of memory, and hours of proving on a laptop). Needs the Stellar CLI and funded testnet identities named `breachproof-deployer`, `bp-hunter`, `bp-victim`:
 
