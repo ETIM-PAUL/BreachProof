@@ -4,7 +4,8 @@ export const NETWORK_PASSPHRASE = "Test SDF Network ; September 2015";
 export const HORIZON_URL = "https://horizon-testnet.stellar.org";
 export const EXPLORER_TX = "https://stellar.expert/explorer/testnet/tx/";
 
-export const BOUNTY_CONTRACT = "CCX3DETT6GFB3LETKVGPUJ6HLMLXVLQVEBYMFRWLOAWIR6U7KA6PJUW5";
+/** Test scripts under node can point at another deployment with the BOUNTY env var; the browser always uses the default. */
+export const BOUNTY_CONTRACT: string = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.BOUNTY ?? "CCX3DETT6GFB3LETKVGPUJ6HLMLXVLQVEBYMFRWLOAWIR6U7KA6PJUW5";
 /** Used only to simulate read-only calls; it just has to be an existing account. */
 export const READ_ACCOUNT = "GARBZVYOIUVUUQLTEZ7CEJYFZJCBOZD7ZY6X24DGBKR4JQACHVH4F75A";
 

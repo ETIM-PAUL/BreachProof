@@ -88,7 +88,7 @@ patched_wasm_hash = "c896da75699b3bb26e5aaf8b6ce68e3413c4dfcd6fc24369cb86023a1b3
 
 # v2 (branch v2, deployed 30 Dec 2026): salted calls hash, per-kind duplicate blocking, anchored snapshot
 # (BPR2 journal, 334 bytes), code-hash check, per-rule damage. Image ID from the container build.
-# No proof has been verified on these yet. The v1 contracts above are what main and the web app use.
+# Three real Groth16 proofs verified on these (see [v2-live-proofs]). The v1 contracts above are what main and the web app use.
 [bounty-v2-final]
 contract = "CAFIMSPOBTUOT7XPRSQ2DEEEPXNTVH5FQ6W7M3DML633SYEC6RESP7BJ"
 verifier = "CCJ5EHJ263ORDXIGTSMHJOFFH7YHKE5FDTRZHV3KGUBS7IV7DKID77YJ"
@@ -105,3 +105,17 @@ victim_shares = 80000
 [demo-token]
 token = "CB4NA7UDSOLJDQ5T5DIYK4IHQWJJPLDA5X4DDHN4LUMNAFIYBVXGAODU"
 supply = 7000
+
+# Live v2 proofs against the demo token, 30-31 Dec 2026. 5 XLM reward each, full tier, report hash
+# matched on-chain and decrypted. Prove times on the laptop (emulated x86): 10,692 s, 17,899 s, 45,845 s
+# (the last two include the laptop sleeping part of the time).
+[v2-live-proofs]
+bounty_0_rule = 4  # no transfer without auth: 5000 of 6000 tokens, 8333 bps
+bounty_0_create_tx = "84a2f5c3b5f215df736346e38e1267d7cd6998da10eef5c657bdaf8b0fe14eaf"
+bounty_0_claim_tx = "f6b68ed68f206a7242f80aa2a57f46dc722dd7de9c24eca988b708baeac3a8ef"
+bounty_1_rule = 2  # supply conservation: 1,000,000 minted against supply 7000, 10000 bps
+bounty_1_create_tx = "5147d1cf70ed28e35123161b3c26e47c7984bcaa40874437f15f1155ba277a20"
+bounty_1_claim_tx = "7757eadeb46c7b73a434556d8d1147103c6461fbdfed356906861512df2e3929"
+bounty_2_rule = 3  # fixed admin: claimed through the web code (keypair signer)
+bounty_2_create_tx = "0340c61ff379d5cc6b7254e8a86fc06a42402563d1207975bbcbd9402fd04561"
+bounty_2_claim_tx = "8a0443df14caab7d117c7882ffabf1ae311b706a9080a7b975279c2873d64669"
