@@ -11,7 +11,7 @@ A protocol escrows a reward in a Soroban contract and picks a rule its contract 
 
 Built for Stellar Hacks: Full Orbit. Testnet only. Read the [open limits](#threat-model) before trusting it with value.
 
-> **You are on the `v2` branch.** `main` is the version that was submitted to the hackathon (contracts, proofs and image ID listed there). `v2` closes or narrows six of the seven limits listed on `main` (the threat model says which, and how far) and adds a second demo target, a hunter and protocol web flow, and three more live proofs. It runs on its own contracts and a different prover image ID, so the two do not mix. The live web app is still the `main` version. What changed is in [What v2 changes](#what-v2-changes).
+> **Two generations live in this repo.** The version submitted to the hackathon is the tag [`hackathon-submission`](https://github.com/ETIM-PAUL/BreachProof/tree/hackathon-submission) (the "v1" contracts, proofs and image ID `c83a67f3...` below). `main` now carries **v2**, built after the deadline: it closes or narrows six of v1's seven listed limits and adds a second demo target, a hunter and protocol web flow, and three more live proofs. v2 runs on its own contracts and a different prover image ID. The live web app and the first transaction links below are still v1. What changed is in [What v2 changes](#what-v2-changes).
 
 ## Check it in five minutes
 
@@ -81,7 +81,7 @@ patch the contract
 | 4 | No transfer without auth | A holder's tokens fall and that holder did not sign | Tokens lost by unsigned holders, against what they held |
 | 5 | No locked funds | The target ends up holding tokens while no shares exist | Assets left locked, against the larger of before and after |
 
-On `main` every rule used the tokens-drained measure, so a break that moved no tokens paid the lowest tier.
+On v1 every rule used the tokens-drained measure, so a break that moved no tokens paid the lowest tier.
 
 Two demo targets:
 - **Share vault** (`contracts/vault`), two planted bugs: `withdraw` never calls `require_auth`, and `deposit` rounds shares up.
@@ -112,7 +112,7 @@ We would rather you know exactly what runs.
 | AI assistant (`breachproof assist`) | **Tested with stand-in model replies**; never run against the real API. The model only proposes; everything is checked locally. |
 | Web app | Builds; the bounty list, timelines and claim tracker were exercised in a headless browser against testnet. The Freighter signing popup was **not** exercised in a real browser; posting and claiming were tested with a keypair signer (one v2 claim went through the page's own submit code). The decrypt-in-browser code is tested against a vector produced by the Rust crate. |
 | Contract tests | Use a **mock verifier** to test the claim logic; the real Groth16 verifier is exercised only on testnet. |
-| Snapshot and code authenticity | **v2:** the contract compares the snapshot's holdings and share supply with the live target, and the replay checks every code entry against its hash. This narrows the forgery surface; it does not close it (limit 1 below). `main` enforces neither. |
+| Snapshot and code authenticity | **v2:** the contract compares the snapshot's holdings and share supply with the live target, and the replay checks every code entry against its hash. This narrows the forgery surface; it does not close it (limit 1 below). v1 enforces neither. |
 | Fix proof on v2 | **Contract tests only** (the fix must match the live code and the live snapshot facts). No v2 fix proof has been run on testnet. |
 
 All work was done during the hackathon (first commit 18 Dec 2026).
@@ -146,7 +146,7 @@ The `v2` contracts (30 to 31 Dec 2026, after the hackathon deadline). Three real
 | v2 demo vault | [`CBFQN47QWUM3IRB5MRPPHJOEG3BR5VFU6PQWUEOOCHISCGI7DKERET4D`](https://stellar.expert/explorer/testnet/contract/CBFQN47QWUM3IRB5MRPPHJOEG3BR5VFU6PQWUEOOCHISCGI7DKERET4D) |
 | Demo token | [`CB4NA7UDSOLJDQ5T5DIYK4IHQWJJPLDA5X4DDHN4LUMNAFIYBVXGAODU`](https://stellar.expert/explorer/testnet/contract/CB4NA7UDSOLJDQ5T5DIYK4IHQWJJPLDA5X4DDHN4LUMNAFIYBVXGAODU) |
 | v2 prover image ID (container build) | `06581282bcce9fad71e13ca3e1e643b7238eda5ce4314152c21af0a1dc2a161d` |
-| Same Groth16 verifier as `main` | `CCJ5EHJ2...D77YJ` |
+| Same Groth16 verifier as v1 | `CCJ5EHJ2...D77YJ` |
 
 | Bounty | Rule | Proven damage | Create tx | Claim tx |
 |---|---|---|---|---|
@@ -157,7 +157,7 @@ The `v2` contracts (30 to 31 Dec 2026, after the hackathon deadline). Three real
 Caveats, so you can weigh them:
 - Bounty 2 was claimed through the web app's own submit code with a keypair signer, not through Freighter. Bounties 0 and 1 used the CLI.
 - Bounty 1's proof finished but the script died on a network error before posting the bounty; the bounty and claim were then sent by hand from the saved receipt, with the same commands the script uses. The chain state is the same.
-- The token has no pause function, so these bounties did not pause anything. The pause-on-claim path was verified live on `main` only.
+- The token has no pause function, so these bounties did not pause anything. The pause-on-claim path was verified live on v1 only.
 - No fix proof was run on v2. The `verify_fix` code-hash check is covered by contract tests only.
 - Prove times were 10,692 s, 17,899 s and 45,845 s. Only the first is a clean measurement; the laptop slept during parts of the others.
 - Reproduce with `scripts/live-token.sh` (needs the testnet identities and Docker).
@@ -179,7 +179,7 @@ Laptop (Apple Silicon, Docker 8 CPUs / 12 GB, emulated x86 prover container, RIS
 
 Not measured: proving on native x86 or GPU hardware, which should be much faster. Proving needs about 12 GB of memory for these settings.
 
-**v2 numbers.** Executor cycles (this Mac, no proving): vault missing-auth exploit 6.49M (8.19M before the SHA-256 precompile, 21% fewer), vault rounding exploit 11.47M, vault normal use 16.38M, token steal 2.13M, token mint 1.83M, token takeover 1.65M (`scripts/bench.sh`). The v2 journal is 334 bytes (302 on `main`). Cycles did **not** turn into proportionally faster proofs: the first token proof (2.1M cycles) took 10,692 s, about as long as the vault proofs on `main`, so fixed Groth16 overhead dominates under emulation. Proving is still hours on this laptop. A `BONSAI_API_URL` and `BONSAI_API_KEY` pair is passed through to the prover container to use a remote prover; this is untested.
+**v2 numbers.** Executor cycles (this Mac, no proving): vault missing-auth exploit 6.49M (8.19M before the SHA-256 precompile, 21% fewer), vault rounding exploit 11.47M, vault normal use 16.38M, token steal 2.13M, token mint 1.83M, token takeover 1.65M (`scripts/bench.sh`). The v2 journal is 334 bytes (302 on v1). Cycles did **not** turn into proportionally faster proofs: the first token proof (2.1M cycles) took 10,692 s, about as long as the vault proofs on v1, so fixed Groth16 overhead dominates under emulation. Proving is still hours on this laptop. A `BONSAI_API_URL` and `BONSAI_API_KEY` pair is passed through to the prover container to use a remote prover; this is untested.
 
 ## How to run
 
@@ -200,7 +200,7 @@ cd web && npm ci && npm run dev      # http://localhost:5173
 
 It lists the bounties with their timelines, tracks a claim by transaction hash, and looks up hunter records. Posting a bounty needs the Freighter wallet on testnet.
 
-v2 adds two tabs. **Submit proof**: drop `receipt.json` and the page checks the proof against the bounty (target, rule, code, open or paid), then sends `claim` or `verify_fix`. **Read a report**: the protocol drops `report.enc` and pastes its secret key; the page checks the key and the on-chain report hash, then decrypts in the browser. Nothing is uploaded. The web app's default contract is still the `main` one (`web/src/config.ts`); scripts can point at the v2 contract with `BOUNTY=<id>`.
+v2 adds two tabs. **Submit proof**: drop `receipt.json` and the page checks the proof against the bounty (target, rule, code, open or paid), then sends `claim` or `verify_fix`. **Read a report**: the protocol drops `report.enc` and pastes its secret key; the page checks the key and the on-chain report hash, then decrypts in the browser. Nothing is uploaded. The web app's default contract is still the v1 one (`web/src/config.ts`); scripts can point at the v2 contract with `BOUNTY=<id>`.
 
 **Tests:** `cargo test -p bounty -p vault -p public-result -p report -p snapshot -p breachproof-cli` and `cargo test -p replay --features callfile`; web: `cd web && npx tsc --noEmit && npx tsx scripts/test-timeline.ts && npm run test:report`. CI runs all of these on `v2`.
 
@@ -237,7 +237,7 @@ breachproof assist rule --offline --describe "someone could drain the vault" --t
 | `contracts/bounty` | Bounty contract: create, claim, verify_fix, cancel, disclosure, hunter record |
 | `contracts/vault` | Demo target with two planted bugs, a guardian pause, and a patched build (`--features patched`) |
 | `contracts/token` | v2 demo target: a token with three planted bugs and a patched build (`--features patched`) |
-| `crates/public-result` | The frozen journal shared by the guest and the contract: 302 bytes on `main`, 334 bytes (`BPR2`) on v2 |
+| `crates/public-result` | The frozen journal shared by the guest and the contract: 302 bytes on v1, 334 bytes (`BPR2`) on v2 |
 | `crates/snapshot` | Deterministic ledger snapshots and their hash |
 | `crates/report` | Report encryption (X25519, HKDF-SHA256, ChaCha20-Poly1305) |
 | `zkvm/replay` | Replay engine (Soroban host in recording mode) and the rule library |
@@ -258,11 +258,11 @@ breachproof assist rule --offline --describe "someone could drain the vault" --t
 - Claim when the rule holds.
 - Pull the escrow back early: a bounty cannot be cancelled for 30 days after posting, so hunters can rely on it.
 
-**Open limits (read these).** The numbers 1 to 7 follow `main`'s list; v2 closes some in full, some in part. Changing the zkVM program means a new image ID, a redeploy and new proofs, so none of this reaches the `main` deployment.
-1. **The snapshot is only partly anchored to the chain (v2: narrowed, not closed).** The proof commits to the target's holdings of the rule token and its share supply, and the contract checks both against the live target within the bounty's tolerance (default 10%; the owner can switch it off). Other state is still taken on trust, so a hunter could forge facts the anchors do not cover (for example one holder's balance). For the demo token the anchors are weak: it has no share supply, and holds none of its own token, so both anchors are zero. The tolerance also cuts both ways: a target that moves more than that between snapshot and claim is rejected, and the hunter has to re-prove. `main` has no live check.
-2. **Code bytes are checked against their hash (v2: closed).** The replay refuses any snapshot whose contract code does not hash to its key, and requires the target's own code to be present. `main` trusts the snapshot's code.
+**Open limits (read these).** The numbers 1 to 7 follow v1's list; v2 closes some in full, some in part. Changing the zkVM program means a new image ID, a redeploy and new proofs, so none of this reaches the v1 deployment.
+1. **The snapshot is only partly anchored to the chain (v2: narrowed, not closed).** The proof commits to the target's holdings of the rule token and its share supply, and the contract checks both against the live target within the bounty's tolerance (default 10%; the owner can switch it off). Other state is still taken on trust, so a hunter could forge facts the anchors do not cover (for example one holder's balance). For the demo token the anchors are weak: it has no share supply, and holds none of its own token, so both anchors are zero. The tolerance also cuts both ways: a target that moves more than that between snapshot and claim is rejected, and the hunter has to re-prove. v1 has no live check.
+2. **Code bytes are checked against their hash (v2: closed).** The replay refuses any snapshot whose contract code does not hash to its key, and requires the target's own code to be present. v1 trusts the snapshot's code.
 3. **A fix proof is checked against the live code (v2: closed on paper, untested live).** `verify_fix` requires the target's executable to be the proven fixed code, and applies the same live snapshot check. Covered by contract tests; no v2 fix proof has been run on testnet.
-4. **Duplicate blocking keys on the kind of break (v2: improved, coarse).** A finding is `(target, code, rule, reason)`, so varying the calls no longer makes a new finding. The cost: two genuinely different bugs that break the same rule the same way on the same code count as one, and only the first is paid. `main` keys on the call hash.
+4. **Duplicate blocking keys on the kind of break (v2: improved, coarse).** A finding is `(target, code, rule, reason)`, so varying the calls no longer makes a new finding. The cost: two genuinely different bugs that break the same rule the same way on the same code count as one, and only the first is paid. v1 keys on the call hash.
 5. **The call-sequence hash is salted (v2: closed).** A guess at the exploit cannot be checked against the hash without the salt. Side effect: the fix proof needs the same salt (see above).
 6. **Damage is measured per rule (v2: improved).** Rules 2 to 5 no longer fall to the lowest tier when nothing is drained, but the measure is still one number taken inside a snapshot. It is not a value at risk across the protocol, and there are no rules for AMMs, lending, oracles or calls across several contracts.
 7. **This is testnet software with a self-review, not an independent audit.** True of both branches.
@@ -276,7 +276,7 @@ breachproof assist rule --offline --describe "someone could drain the vault" --t
 
 ## What v2 changes
 
-Built after the hackathon deadline, on this branch only.
+Built after the hackathon deadline.
 - **Code hash check** in the replay, so forged code cannot run under the real hash.
 - **Salted call hash** and **per-kind duplicate blocking**.
 - **Anchored snapshot**: journal `BPR2` (334 bytes) adds the target's holdings and share supply; the contract checks them live in `claim` and `verify_fix`, and a fix must be running on-chain.
