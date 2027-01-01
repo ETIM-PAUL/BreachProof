@@ -10,7 +10,7 @@
 //!
 //! Build with `--features patched` for the fixed contract.
 #![no_std]
-use soroban_sdk::{contract, contractimpl, contracttype, Address, Env};
+use soroban_sdk::{contract, contractimpl, contracttype, Address, BytesN, Env};
 
 #[contracttype]
 enum Key {
@@ -81,6 +81,12 @@ impl DemoToken {
         }
         assert!(amount > 0, "amount must be positive");
         set_balance(&env, &to, balance_of(&env, &to) + amount);
+    }
+
+    /// Admin only: run new code. This is how the protocol ships the fix.
+    pub fn upgrade(env: Env, new_wasm_hash: BytesN<32>) {
+        admin(&env).require_auth();
+        env.deployer().update_current_contract_wasm(new_wasm_hash);
     }
 
     pub fn balance(env: Env, who: Address) -> i128 {
