@@ -11,7 +11,7 @@ A protocol escrows a reward in a Soroban contract and picks a rule its contract 
 
 Built for Stellar Hacks: Full Orbit. Testnet only. Read the [open limits](#threat-model) before trusting it with value.
 
-> **Two generations live in this repo.** The version submitted to the hackathon is the tag [`hackathon-submission`](https://github.com/ETIM-PAUL/BreachProof/tree/hackathon-submission) (the "v1" contracts, proofs and image ID `c83a67f3...` below). `main` now carries **v2**, built after the deadline: it closes or narrows six of v1's seven listed limits and adds a second demo target, a hunter and protocol web flow, and three more live proofs. v2 runs on its own contracts and a different prover image ID. The live web app and the first transaction links below are still v1. What changed is in [What v2 changes](#what-v2-changes).
+> **Two generations live in this repo.** The version submitted to the hackathon is the tag [`hackathon-submission`](https://github.com/ETIM-PAUL/BreachProof/tree/hackathon-submission) (the "v1" contracts, proofs and image ID `c83a67f3...` below). `main` now carries **v2**, built after the deadline: it closes or narrows six of v1's seven listed limits and adds a second demo target, a hunter and protocol web flow, and three more live proofs. v2 runs on its own contracts and a different prover image ID. The live web app now reads the v2 contracts; the first transaction links below are v1 and are no longer listed in the app. What changed is in [What v2 changes](#what-v2-changes).
 
 ## Check it in five minutes
 
@@ -119,7 +119,7 @@ All work was done during the hackathon (first commit 18 Dec 2026).
 
 ## Live on testnet
 
-Web app: https://breachproof-blue.vercel.app (reads the live bounty from testnet).
+Web app: https://breachproof-blue.vercel.app (reads the v2 bounty contract on testnet and lists its three paid bounties; the v1 bounty is no longer listed there, its transactions are linked below).
 
 Final deployment (28 Dec 2026):
 
@@ -200,7 +200,7 @@ cd web && npm ci && npm run dev      # http://localhost:5173
 
 It lists the bounties with their timelines, tracks a claim by transaction hash, and looks up hunter records. Posting a bounty needs the Freighter wallet on testnet.
 
-v2 adds two tabs. **Submit proof**: drop `receipt.json` and the page checks the proof against the bounty (target, rule, code, open or paid), then sends `claim` or `verify_fix`. **Read a report**: the protocol drops `report.enc` and pastes its secret key; the page checks the key and the on-chain report hash, then decrypts in the browser. Nothing is uploaded. The web app's default contract is still the v1 one (`web/src/config.ts`); scripts can point at the v2 contract with `BOUNTY=<id>`.
+v2 adds two tabs. **Submit proof**: drop `receipt.json` and the page checks the proof against the bounty (target, rule, code, open or paid), then sends `claim` or `verify_fix`. **Read a report**: the protocol drops `report.enc` and pastes its secret key; the page checks the key and the on-chain report hash, then decrypts in the browser. Nothing is uploaded. The web app's default contract is the v2 one (`web/src/config.ts`); scripts can point at another deployment with `BOUNTY=<id>`.
 
 **Tests:** `cargo test -p bounty -p vault -p public-result -p report -p snapshot -p breachproof-cli` and `cargo test -p replay --features callfile`; web: `cd web && npx tsc --noEmit && npx tsx scripts/test-timeline.ts && npm run test:report`. CI runs all of these on `v2`.
 
