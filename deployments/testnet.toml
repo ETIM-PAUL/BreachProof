@@ -119,3 +119,12 @@ bounty_1_claim_tx = "7757eadeb46c7b73a434556d8d1147103c6461fbdfed356906861512df2
 bounty_2_rule = 3  # fixed admin: claimed through the web code (keypair signer)
 bounty_2_create_tx = "0340c61ff379d5cc6b7254e8a86fc06a42402563d1207975bbcbd9402fd04561"
 bounty_2_claim_tx = "8a0443df14caab7d117c7882ffabf1ae311b706a9080a7b975279c2873d64669"
+
+# Fix proof loop on an upgradable token, 1 Jan 2027. Prove times 8,929 s (exploit) and 8,963 s (fix).
+[fix-proof]
+token = "CANZXDGMPSXF5ZRWR5PIXCZ3POY36YTAIFJP76QJ7T7CTXQOH5JOXRCH"
+bounty_id = 3
+patched_wasm_hash = "23e7f3178cf3d364507e37758b74f60ec586abfc6c563737efddfac5230aad7a"
+create_tx = "2976415e1ac541f5add401814a79a8920eee6bf5b282355859ec892e69af93d1"
+claim_tx = "bc7f6225863e77099395c69d30030c8df67048980a1f18ca845a4d5d7a974331"
+fix_tx = "190bcbafd5174c3710cb352d1e49e8e969383e3f3b89b3a910433a68667be902"
