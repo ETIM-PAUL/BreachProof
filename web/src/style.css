@@ -186,3 +186,12 @@ footer { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wr
 .facts span.v.warn { color: var(--signal); font-weight: 700; }
 .facts span.v.good { color: var(--ok); }
 .report { white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--rule); background: var(--surface); padding: 16px; font: 400 13px/1.5 var(--mono); margin: 0; }
+
+.card.mini { cursor: pointer; padding: 18px 12px; margin: 0 -12px; }
+.card.mini:hover, .card.mini:focus-visible { background: var(--surface); }
+.card.mini .more { font: 500 11px var(--mono); text-transform: uppercase; letter-spacing: .07em; color: var(--signal); }
+dialog { background: var(--paper); color: var(--ink); border: 1px solid var(--ink); border-radius: 2px; padding: 20px 24px 8px; width: min(680px, calc(100vw - 32px)); max-height: 88vh; overflow: auto; }
+dialog::backdrop { background: rgba(10, 12, 16, .6); }
+dialog #modalclose { float: right; padding: 6px 12px; font-size: 12px; }
+dialog .card { border-bottom: 0; }
+dialog .kv { grid-template-columns: 110px minmax(0, 1fr); }

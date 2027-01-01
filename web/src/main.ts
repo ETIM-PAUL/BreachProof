@@ -127,7 +127,7 @@ async function startTracking(hash: string) {
   await tick();
 }
 
-function card(b: BountyView): HTMLElement {
+function detailView(b: BountyView, onPill: (text: string, fixed: boolean) => void): HTMLElement {
   const native = b.rewardToken === NATIVE_XLM_CONTRACT;
   const amount = native ? `${(Number(b.reward) / 1e7).toLocaleString(undefined, { maximumFractionDigits: 7 })} XLM` : `${b.reward} units`;
   const div = document.createElement("div");
@@ -145,9 +145,12 @@ function card(b: BountyView): HTMLElement {
   kv.className = "kv";
   for (const [k, v] of [
     ["Bounty", `#${b.id}`],
-    ["Protects", short(b.targetContract)],
-    ["Code", short(b.targetWasmHash)],
-    ["Posted by", short(b.owner)],
+    ["Protects", b.targetContract],
+    ["Code", b.targetWasmHash],
+    ["Posted by", b.owner],
+    ["Rule token", b.ruleToken],
+    ["Prover image", b.imageId],
+    ["Patch window", `${b.patchWindow.toLocaleString()} ledgers (about ${Math.round((b.patchWindow * 5) / 3600)} h)`],
     ["On claim", b.pauseOnClaim ? "Pauses the target" : "Target keeps running"],
     ["Live check", b.anchorToleranceBps === null ? "None (first contract version)" : b.anchorToleranceBps >= 10_000 ? "Off" : `Snapshot within ${b.anchorToleranceBps / 100}% of the live target`],
   ]) {
@@ -186,8 +189,10 @@ function card(b: BountyView): HTMLElement {
   if (b.status === "Paid") {
     Promise.all([getClaim(b.id), getFix(b.id), getDisclosure(b.id), latestLedger()]).then(([claim, fix, disclosure, now]) => {
       paint(buildTimeline({ ...base, claim, fix, disclosure, now }));
-      pill.textContent = fix ? "Paid · fix verified" : "Paid · awaiting fix";
+      const text = fix ? "Paid · fix verified" : "Paid · awaiting fix";
+      pill.textContent = text;
       pill.classList.toggle("fixed", !!fix);
+      onPill(text, !!fix);
       const addLink = (prefix: string, hash: string | null) => {
         if (!hash) return;
         const li = Array.from(ol.children).find((x) => x.querySelector("b")?.textContent?.startsWith(prefix));
@@ -203,7 +208,7 @@ function card(b: BountyView): HTMLElement {
       if (claim) findTx(claim.claimedAt, "claim").then((h) => addLink("Proof verified", h));
       if (fix) findTx(fix.verifiedAt, "verify_fix").then((h) => addLink("Fix verified", h));
       if (!claim) return;
-      for (const [k, v] of [["Paid to", short(claim.hunter)], ["Report hash", short(claim.reportHash)]]) {
+      for (const [k, v] of [["Paid to", claim.hunter], ["Report hash", claim.reportHash]]) {
         const a = document.createElement("span");
         a.textContent = k;
         const d = document.createElement("span");
@@ -212,6 +217,49 @@ function card(b: BountyView): HTMLElement {
       }
     });
   }
+  return div;
+}
+
+function rewardText(b: BountyView): string {
+  return b.rewardToken === NATIVE_XLM_CONTRACT ? `${(Number(b.reward) / 1e7).toLocaleString(undefined, { maximumFractionDigits: 7 })} XLM` : `${b.reward} units`;
+}
+
+const modal = $<HTMLDialogElement>("modal");
+$("modalclose").addEventListener("click", () => modal.close());
+modal.addEventListener("click", (ev) => { if (ev.target === modal) modal.close(); });
+
+function card(b: BountyView): HTMLElement {
+  const div = document.createElement("div");
+  div.className = "card mini";
+  div.tabIndex = 0;
+  div.setAttribute("role", "button");
+  const top = document.createElement("div");
+  top.className = "top";
+  const r = document.createElement("span");
+  r.className = "reward";
+  r.textContent = rewardText(b);
+  const pill = document.createElement("span");
+  pill.className = `pill ${b.status === "Open" ? "open" : ""}`;
+  pill.textContent = b.status;
+  top.append(r, pill);
+  const meta = document.createElement("p");
+  meta.className = "rule";
+  const rule = RULES[b.ruleId];
+  meta.textContent = `Bounty #${b.id} · ${rule ? rule.name : `Rule ${b.ruleId}`} · protects ${short(b.targetContract)}`;
+  const more = document.createElement("span");
+  more.className = "more";
+  more.textContent = "View details";
+  div.append(top, meta, more);
+  const detail = detailView(b, (text, fixed) => {
+    pill.textContent = text;
+    pill.classList.toggle("fixed", fixed);
+  });
+  const open = () => {
+    modal.querySelector("#modalbody")!.replaceChildren(detail);
+    modal.showModal();
+  };
+  div.addEventListener("click", open);
+  div.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); } });
   return div;
 }
 
