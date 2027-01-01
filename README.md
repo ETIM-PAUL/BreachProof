@@ -83,11 +83,11 @@ Two demo targets:
 
 ## Screenshots
 
-The web app (Stellar testnet): [Overview](assets/app-overview.png), [Bounties](assets/app-bounties.png) and [Post a bounty](assets/app-post.png). Each paid or fixed step links to its transaction.
+The web app (Stellar testnet): [Overview](assets/app-overview.png), [Bounties](assets/app-bounties.png) and [Post a bounty](assets/app-post.png). Each bounty is a card that opens its full details, and each paid or fixed step links to its transaction.
 
 ![Overview](assets/app-overview.png)
 
-![Bounties, with the claim and fix transactions linked](assets/app-bounties.png)
+![Bounties as cards; each opens its full details, with the claim and fix transactions linked](assets/app-bounties.png)
 
 ![Post a bounty](assets/app-post.png)
 
